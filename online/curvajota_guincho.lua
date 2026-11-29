@@ -46,6 +46,8 @@ local shared = ac.connect({
   vel = ac.StructItem.vec3(), chaoY = ac.StructItem.float(),
   raio0 = ac.StructItem.float(), raio1 = ac.StructItem.float(), raio2 = ac.StructItem.float(), raio3 = ac.StructItem.float(),
   noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
+  wPassos = ac.StructItem.int32(), wErro = ac.StructItem.string(120),
+  dLx = ac.StructItem.float(), dLy = ac.StructItem.float(), dLz = ac.StructItem.float(), dH = ac.StructItem.float(),
 })
 
 -- ===== thread de física (333 Hz, só o meu carro, índice 0) =====
@@ -58,6 +60,8 @@ local S = ac.connect({
   vel = ac.StructItem.vec3(), chaoY = ac.StructItem.float(),
   raio0 = ac.StructItem.float(), raio1 = ac.StructItem.float(), raio2 = ac.StructItem.float(), raio3 = ac.StructItem.float(),
   noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
+  wPassos = ac.StructItem.int32(), wErro = ac.StructItem.string(120),
+  dLx = ac.StructItem.float(), dLy = ac.StructItem.float(), dLz = ac.StructItem.float(), dH = ac.StructItem.float(),
 })
 local ultimoSeq, idade = -1, 0
 local sinal = 1 -- sinal da rotação da roda andando para frente (calibrado fora da plataforma)
@@ -73,7 +77,8 @@ local function perfil(z)
   local s = (P.trasY - S.chaoY) / P.rampa
   return S.chaoY + s * (z - (P.trasZ - P.rampa)), s, false
 end
-function script.update(dt)
+local function passo(dt)
+  S.wPassos = (S.wPassos + 1) % 1000000000
   if S.ativo ~= 1 then S.noDeck = 0; return end
   if S.seq ~= ultimoSeq then ultimoSeq = S.seq; idade = 0 else idade = idade + dt end
   if idade > 0.5 then return end
@@ -92,6 +97,7 @@ function script.update(dt)
     local base = W.position - up * R
     local d = base - O
     local lx, ly, lz = d:dot(side), d:dot(up), d:dot(look)
+    if i == 0 then S.dLx = lx; S.dLy = ly; S.dLz = lz; S.dH = perfil(lz) or -99 end
     if math.abs(lx) <= P.largura then
       local h, s, ehDeck = perfil(lz)
       if h then
@@ -131,6 +137,11 @@ function script.update(dt)
   S.noDeck = deck
   S.forcaMax = fmax
 end
+local erroVisto = false
+function script.update(dt)
+  local ok, err = pcall(passo, dt)
+  if not ok and not erroVisto then erroVisto = true; S.wErro = tostring(err):sub(1, 119) end
+end
 ]]
 
 local worker, workerFalhou = nil, false
@@ -142,12 +153,12 @@ local function ligarWorker()
     if cfg.avisos == 1 then ac.setMessage('Guincho', 'Física de script não liberada: a plataforma não funciona.', nil, 8) end
     return
   end
-  worker = physics.startPhysicsWorker(WORKER, {
+  worker = true -- a função pode não devolver nada: nunca ligar duas vezes
+  physics.startPhysicsWorker(WORKER, {
     largura = cfg.largura, frenteZ = cfg.frenteZ, trasZ = cfg.trasZ, frenteY = cfg.frenteY, trasY = cfg.trasY,
     rampa = cfg.rampa, mola = cfg.mola, amortecedor = cfg.amortecedor, atrito = cfg.atrito, maxPenetra = cfg.maxPenetra,
   }, function(err)
-    log('ERRO na thread de física:', err)
-    worker, workerFalhou = nil, true
+    log('thread de física terminou:', tostring(err))
   end)
   log('thread de física ligada')
 end
@@ -160,6 +171,7 @@ local INCL_REPOUSO, INCL_BAIXADA = math.rad(-0.76), math.rad(-6.75)
 
 local guinchos, procuraHa = {}, 99
 local vencedor, meuTempo = nil, 0
+local diagHa = 0
 
 local function procurarGuinchos()
   local sim = ac.getSim()
@@ -261,6 +273,15 @@ local function atualizar(dt)
   if shared.forcaMax > 0 and not melhor.avisouContato then
     melhor.avisouContato = true
     log('primeiro contato com a rampa/plataforma, força', math.floor(shared.forcaMax), 'N')
+  end
+
+  -- diagnóstico a cada 1 s quando perto do guincho
+  diagHa = diagHa + dt
+  if dmin < 15 and diagHa > 1 then
+    diagHa = 0
+    log(string.format('diag: dist=%.1f m passos=%d roda0 local x=%.2f y=%.2f z=%.2f piso=%.2f deck=%d forca=%.0f guincho=%s plat=%s erro=%s',
+      dmin, shared.wPassos, shared.dLx, shared.dLy, shared.dLz, shared.dH, shared.noDeck, shared.forcaMax,
+      tostring(c.position), tostring(o), tostring(shared.wErro)))
   end
 
   -- vitória: 4 rodas na plataforma (bits 4+8+16+32 = 60) e quase parado em relação ao guincho
