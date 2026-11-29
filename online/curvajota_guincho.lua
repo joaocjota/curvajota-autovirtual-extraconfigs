@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.12
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.13
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -56,14 +56,16 @@ local cfg = ac.configValues({
   adiantar = 0.0,         -- s extras de adiantamento da pista na direção do movimento do guincho
   -- vitória
   tempoVitoria = 5.0,     -- s com 4 rodas na plataforma, parado em relação ao guincho
-  velVitoria = 4.0,       -- km/h de diferença para o guincho
+  velVitoria = 6.0,       -- km/h de diferença para o guincho (média de ~0,5 s)
+  suavizar = 0.5,         -- s da média da diferença de velocidade
+  perdaTempo = 1.0,       -- fora da condição, o tempo acumulado cai nesse ritmo (1 = 1 s por s)
   guinchoMinKmh = 10,     -- km/h: no modo 3 o guincho precisa estar andando pelo menos isso (0 = vale parado)
   umVencedor = 1,         -- 1 = um vencedor por sessão
   avisos = 1,
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.12 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.13 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -411,6 +413,7 @@ local function criarPlataforma(g, c, local_)
 end
 
 -- vitória (só no PC de quem sobe): 4 rodas na plataforma e parado em relação ao guincho
+local relSuave = nil
 local function verificarVitoria(dt, eu, g, dmin)
   if not g or not g.pronto or not g.base or not eu then meuTempo = math.max(0, meuTempo - dt * 3); return end
   if vencedor and cfg.umVencedor == 1 then return end
@@ -427,7 +430,11 @@ local function verificarVitoria(dt, eu, g, dmin)
     end
     if i == 0 then info = string.format('roda0 x=%.2f y=%.2f z=%.2f', lx, ly, lz) end
   end
-  local relKmh = (eu.velocity - c.velocity):length() * 3.6
+  -- diferença de velocidade suavizada (~0,5 s): a posição do guincho remoto chega com ruído da rede
+  local relBruto = (eu.velocity - c.velocity):length() * 3.6
+  local k = math.min(1, dt / cfg.suavizar)
+  relSuave = relSuave and (relSuave + (relBruto - relSuave) * k) or relBruto
+  local relKmh = relSuave
   local minG = modoAtual == 3 and cfg.guinchoMinKmh or 0
   local andando = kmh(c) >= minG
   diagHa = diagHa + dt
@@ -443,7 +450,7 @@ local function verificarVitoria(dt, eu, g, dmin)
       if eventoVitoria({ tempo = math.floor(ac.getSim().currentSessionTime) }, true) then meuTempo = -1e9 end
     end
   elseif meuTempo > 0 then
-    meuTempo = math.max(0, meuTempo - dt * 3)
+    meuTempo = math.max(0, meuTempo - dt * cfg.perdaTempo)
   end
 end
 
