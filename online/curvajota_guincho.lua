@@ -1,4 +1,8 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.3
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.4
+--
+-- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
+-- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
+-- carros. Vence quem ficar com as 4 rodas na plataforma, parado em relação ao guincho, com ele andando.
 --
 -- MODO 1 (padrão, PARADO): o guincho anda com física normal e colide como qualquer carro. Quando ele fica
 -- parado, a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface) no lugar exato dele, e o
@@ -22,7 +26,9 @@
 -- Valores ajustáveis na seção [SCRIPT_...] do servidor (chaves em lowerCamelCase).
 
 local cfg = ac.configValues({
-  modo = 1,               -- 1 = PARADO: o guincho anda com física normal; parado, vira pista (rampa + plataforma)
+  modo = 3,               -- 3 = SEMPRE PRONTO (padrão): rampa + plataforma viram pista refeita a cada quadro, presa ao
+                          --     guincho andando ou parado; o casco do guincho nunca colide com os carros
+                          -- 1 = PARADO: o guincho anda com física normal; parado, vira pista (rampa + plataforma)
                           -- 2 = ANDANDO: plataforma virtual na thread de física (experimental; se a thread não
                           --     rodar em 3 s, o script volta sozinho para o modo 1)
   carroGuincho = '',      -- opcional: pasta de outro carro para usar como guincho (usa o perfil do Transit)
@@ -39,15 +45,19 @@ local cfg = ac.configValues({
   amortecedor = 6000,     -- N·s/m por roda
   atrito = 1.0,           -- coeficiente de atrito
   maxPenetra = 0.30,      -- m: abaixo disso a roda não é "pega" pela plataforma
+  -- modo 3 (sempre pronto)
+  raioPista = 80,         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
+  adiantar = 0.0,         -- s extras de adiantamento da pista na direção do movimento do guincho
   -- vitória
-  tempoVitoria = 3.0,     -- s com 4 rodas na plataforma
-  velVitoria = 3.0,       -- km/h de diferença para o guincho
+  tempoVitoria = 5.0,     -- s com 4 rodas na plataforma, parado em relação ao guincho
+  velVitoria = 4.0,       -- km/h de diferença para o guincho
+  guinchoMinKmh = 10,     -- km/h: no modo 3 o guincho precisa estar andando pelo menos isso (0 = vale parado)
   umVencedor = 1,         -- 1 = um vencedor por sessão
   avisos = 1,
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.3 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.4 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -68,9 +78,10 @@ local PERFIS = {
   -- 2,55 x 7,5 m, piso a 0,95 m, rampa fixa de 4,20 m (12°) até 6 cm do chão, cabeceira de 1,2 m.
   -- MEDIDAS PROVISÓRIAS de z (frente/fim) e do y do chão: trocar pelas medidas do kn5 montado.
   cj_portitor_ = {
-    pivo = { 0, 0, 0 }, incl = 0,
-    largura = 1.275, frenteZ = 2.0, trasZ = -5.5, frenteY = 0.95, trasY = 0.95,
-    rampa = 4.10, pontaY = 0.06, parede = 1.2, -- rampa = comprimento na horizontal (4,20 m na inclinação)
+    -- pivô = origem do modelo (no chão, meio do entre-eixos) no espaço do corpo: GRAPHICS_OFFSET 0,-1.000,0.280
+    pivo = { 0, -1.0, 0.28 }, incl = 0,
+    largura = 1.275, frenteZ = 1.70, trasZ = -5.80, frenteY = 0.95, trasY = 0.95,
+    rampa = 4.10, pontaLocal = 0.06, parede = 1.2, -- rampa = comprimento na horizontal (4,20 m na inclinação)
   },
 }
 -- carro -> perfil (aceita prefixo, ex.: cj_portitor_450_v01 usa cj_portitor_)
@@ -265,6 +276,7 @@ end
 local function ponto(o, side, up, look, x, y, z) return o + side * x + up * y + look * z end
 
 local function chaoDaRampa(pf, o, side, up, look, pivoY)
+  if pf.pontaLocal then return pf.pontaLocal end
   if pf.pontaY then return pf.pontaY - pivoY end
   -- altura do chão na ponta da rampa, em coordenadas da plataforma
   local ponta = ponto(o, side, up, look, 0, pf.trasY, pf.trasZ - pf.rampa)
@@ -273,9 +285,10 @@ local function chaoDaRampa(pf, o, side, up, look, pivoY)
   return pf.trasY - 0.6
 end
 
-local function montarMalha(g, c)
+local function montarMalha(g, c, adiantar)
   local pf = g.perfil
   local o, side, up, look, pivoY = eixos(c, pf, g.anim)
+  if adiantar and adiantar ~= 0 then o = o + c.velocity * adiantar end
   local chaoY = chaoDaRampa(pf, o, side, up, look, pivoY)
   local L = pf.largura
   local v = {
@@ -334,6 +347,7 @@ local function alguemDentro(g, c)
 end
 
 local avisouSemFisica = false
+local modoAtual = (cfg.modo == 2 or cfg.modo == 1) and cfg.modo or 3
 local function criarPlataforma(g, c, local_)
   tirarPlataforma(g, 'refazendo')
   if not local_ then
@@ -360,6 +374,101 @@ local function criarPlataforma(g, c, local_)
   log('plataforma pronta no guincho', g.idx, local_ and '(eu dirijo: só sem colisão)' or '', 'anim', g.anim, 'em', tostring(c.position))
   if cfg.avisos == 1 and not local_ then ac.setMessage('Guincho parado', 'Plataforma liberada: suba e pare em cima!', nil, 4) end
   return true
+end
+
+-- vitória (só no PC de quem sobe): 4 rodas na plataforma e parado em relação ao guincho
+local function verificarVitoria(dt, eu, g, dmin)
+  if not g or not g.pronto or not g.base or not eu then meuTempo = math.max(0, meuTempo - dt * 3); return end
+  if vencedor and cfg.umVencedor == 1 then return end
+  local c = ac.getCar(g.idx)
+  local pf, B = g.perfil, g.base
+  local nas, info = 0, ''
+  for i = 0, 3 do
+    local d = (eu.wheels[i].contactPoint or eu.wheels[i].position) - B.o
+    local lx, ly, lz = d:dot(B.side), d:dot(B.up), d:dot(B.look)
+    if math.abs(lx) <= pf.largura + 0.05 and lz <= pf.frenteZ + 0.05 and lz >= pf.trasZ then
+      local t = (lz - pf.trasZ) / (pf.frenteZ - pf.trasZ)
+      local piso = pf.trasY + (pf.frenteY - pf.trasY) * t
+      if math.abs(ly - piso) <= cfg.margemRoda then nas = nas + 1 end
+    end
+    if i == 0 then info = string.format('roda0 x=%.2f y=%.2f z=%.2f', lx, ly, lz) end
+  end
+  local relKmh = (eu.velocity - c.velocity):length() * 3.6
+  local minG = modoAtual == 3 and cfg.guinchoMinKmh or 0
+  local andando = c.speedKmh >= minG
+  diagHa = diagHa + dt
+  if dmin < 15 and diagHa > 1 then
+    diagHa = 0
+    log(string.format('diag: dist=%.1f m rodas na plataforma=%d %s rel=%.1f km/h guincho=%.1f km/h tempo=%.1f',
+      dmin, nas, info, relKmh, c.speedKmh, math.max(0, meuTempo)))
+  end
+  if nas == 4 and relKmh < cfg.velVitoria and andando then
+    if meuTempo <= 0 and cfg.avisos == 1 then ac.setMessage('Em cima do guincho!', 'Fique parado nele por ' .. cfg.tempoVitoria .. ' s', nil, 2) end
+    meuTempo = math.max(meuTempo, 0) + dt
+    if meuTempo >= cfg.tempoVitoria then
+      if eventoVitoria({ tempo = math.floor(ac.getSim().currentSessionTime) }, true) then meuTempo = -1e9 end
+    end
+  elseif meuTempo > 0 then
+    meuTempo = math.max(0, meuTempo - dt * 3)
+  end
+end
+
+-- ===== MODO 3: sempre pronto (pista refeita a cada quadro) =====
+local function refazerMovel(g, c, dt)
+  local ok, err = pcall(function()
+    local v, idx = montarMalha(g, c, dt * 0.5 + cfg.adiantar)
+    local cor = cfg.mostrarContorno == 1 and rgbm(0, 1, 0, 1) or nil
+    local nova = physics.addTrackSurface(v, idx, cfg.superficie, nil, cor)
+    if g.superficie then pcall(g.superficie) end -- tira a velha só depois de pôr a nova (sem buraco)
+    g.superficie = nova
+  end)
+  if not ok then
+    log('ERRO ao refazer plataforma:', err)
+    g.falhouHa = 5
+    return
+  end
+  if not g.pronto then
+    g.pronto = true
+    log('plataforma sempre pronta no guincho', g.idx)
+  end
+end
+
+local tempoPista, quadrosPista = 0, 0
+local function atualizarMovel(dt, eu)
+  local maisPerto, dmin = nil, 1e9
+  for _, g in pairs(guinchos) do
+    local c = ac.getCar(g.idx)
+    local souEu = g.idx == 0
+    if not c or not c.isConnected or not c.isActive then
+      tirarPlataforma(g, 'guincho saiu')
+      fantasmaGuincho(g, false)
+    else
+      fantasmaGuincho(g, true)
+      local d = (not souEu and eu) and (c.position - eu.position):length() or 1e9
+      if souEu then
+        estado('eu dirijo o guincho: sem colisão, sem pista neste PC')
+      elseif d > cfg.raioPista then
+        tirarPlataforma(g, 'longe')
+        estado('guincho ' .. g.idx .. ' longe')
+      elseif not physics.allowed() then
+        estado('ERRO: physics.allowed() = false')
+      elseif (g.falhouHa or 0) > 0 then
+        g.falhouHa = g.falhouHa - dt
+      else
+        local t0 = os.clock()
+        refazerMovel(g, c, dt)
+        tempoPista = tempoPista + (os.clock() - t0)
+        quadrosPista = quadrosPista + 1
+        if quadrosPista >= 300 then
+          log(string.format('pista refeita %d vezes, média %.2f ms por vez', quadrosPista, tempoPista / quadrosPista * 1000))
+          tempoPista, quadrosPista = 0, 0
+        end
+        estado('guincho ' .. g.idx .. ': plataforma sempre pronta')
+      end
+      if not souEu and d < dmin then dmin, maisPerto = d, g end
+    end
+  end
+  verificarVitoria(dt, eu, maisPerto, dmin)
 end
 
 local function atualizarParado(dt, eu)
@@ -394,34 +503,7 @@ local function atualizarParado(dt, eu)
     end
   end
 
-  -- vitória (só no PC de quem sobe): 4 rodas na plataforma e parado
-  if not maisPerto or not maisPerto.pronto or not maisPerto.base then meuTempo = math.max(0, meuTempo - dt * 3); return end
-  if vencedor and cfg.umVencedor == 1 then return end
-  local g, pf, B = maisPerto, maisPerto.perfil, maisPerto.base
-  local nas, info = 0, ''
-  for i = 0, 3 do
-    local d = (eu.wheels[i].contactPoint or eu.wheels[i].position) - B.o
-    local lx, ly, lz = d:dot(B.side), d:dot(B.up), d:dot(B.look)
-    if math.abs(lx) <= pf.largura + 0.05 and lz <= pf.frenteZ and lz >= pf.trasZ then
-      local t = (lz - pf.trasZ) / (pf.frenteZ - pf.trasZ)
-      local piso = pf.trasY + (pf.frenteY - pf.trasY) * t
-      if math.abs(ly - piso) <= cfg.margemRoda then nas = nas + 1 end
-    end
-    if i == 0 then info = string.format('roda0 x=%.2f y=%.2f z=%.2f', lx, ly, lz) end
-  end
-  diagHa = diagHa + dt
-  if dmin < 15 and diagHa > 1 then
-    diagHa = 0
-    log(string.format('diag parado: dist=%.1f m rodas na plataforma=%d %s vel=%.1f', dmin, nas, info, eu.speedKmh))
-  end
-  if nas == 4 and eu.speedKmh < cfg.velVitoria then
-    meuTempo = meuTempo + dt
-    if meuTempo >= cfg.tempoVitoria then
-      if eventoVitoria({ tempo = math.floor(ac.getSim().currentSessionTime) }, true) then meuTempo = -1e9 end
-    end
-  elseif meuTempo > 0 then
-    meuTempo = math.max(0, meuTempo - dt * 3)
-  end
+  verificarVitoria(dt, eu, maisPerto, dmin)
 end
 
 local function animar(dt)
@@ -438,7 +520,6 @@ local function animar(dt)
 end
 
 -- ===== MODO 2: andando (thread de física) =====
-local modoAtual = cfg.modo == 2 and 2 or 1
 local ativoHa = 0
 
 local function atualizarAndando(dt, eu, euSouGuincho)
@@ -467,10 +548,9 @@ local function atualizarAndando(dt, eu, euSouGuincho)
   -- a thread de física precisa contar passos; se não contar em 3 s, volta para o modo parado
   ativoHa = ativoHa + dt
   if ativoHa > 3 and shared.wPassos == 0 then
-    log('thread de física não rodou (passos=0): mudando para o modo PARADO')
-    if cfg.avisos == 1 then ac.setMessage('Guincho', 'Modo andando indisponível: plataforma só com o guincho parado.', nil, 6) end
+    log('thread de física não rodou (passos=0): mudando para o modo 3')
     shared.ativo = 0
-    modoAtual = 1
+    modoAtual = 3
     return
   end
   local c = ac.getCar(melhor.idx)
@@ -517,7 +597,9 @@ local function atualizar(dt)
   local euSouGuincho = perfilDe(ac.getCarID(0)) ~= nil
   local eu = ac.getCar(0)
   animar(dt)
-  if modoAtual == 2 then
+  if modoAtual == 3 then
+    atualizarMovel(dt, eu)
+  elseif modoAtual == 2 then
     atualizarAndando(dt, eu, euSouGuincho)
   else
     atualizarParado(dt, eu)
