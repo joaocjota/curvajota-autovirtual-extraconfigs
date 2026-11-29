@@ -1094,6 +1094,7 @@ local PECAS_CARRO = {
 }
 -- 29/11: versão travada para o servidor usa os mesmos pedaços da cópia de teste (bordas ~5 cm)
 PECAS_CARRO.cj_kwid_p500_v0939_detritos10_aero = PECAS_CARRO.cj_kwid_p500_v0939_detritos10_teste
+PECAS_CARRO.cj_kwid_p500_v0939_detritos10_lacreteste = PECAS_CARRO.cj_kwid_p500_v0939_detritos10_teste   -- cópia de teste do lacre do 3D
 local IDS = {}
 for id in pairs(PECAS) do IDS[#IDS + 1] = id end
 table.sort(IDS)
