@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.9
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.10
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -48,7 +48,7 @@ local cfg = ac.configValues({
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 1,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
-  raioPista = 80,
+  raioPista = 40,
   bordaAltura = 0.10,     -- m: borda baixa inclinada nas laterais do piso (0 = sem borda)
   bordaLargura = 0.20,    -- m: largura da borda (sobe de 0 até bordaAltura)
   quadrosApagar = 2,      -- quadros que a pista velha fica antes de ser apagada (evita erro do Embree)         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
@@ -62,7 +62,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.9 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.10 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -276,8 +276,11 @@ end)
 ac.onSessionStart(function() vencedor = nil; meuTempo = 0 end)
 
 local estadoLog = nil
-local function estado(txt)
-  if estadoLog ~= txt then estadoLog = txt; log(txt) end
+local function estado(txt, g)
+  -- g = guincho: cada guincho guarda o próprio último estado (senão dois guinchos relogam todo quadro)
+  if g then
+    if g.estadoLog ~= txt then g.estadoLog = txt; log(txt) end
+  elseif estadoLog ~= txt then estadoLog = txt; log(txt) end
 end
 
 -- ===== MODO 1: parado = pedaço de pista =====
@@ -490,12 +493,12 @@ local function atualizarMovel(dt, eu)
       fantasmaGuincho(g, true)
       local d = (not souEu and eu) and (c.position - eu.position):length() or 1e9
       if souEu and cfg.pistaNoMotorista ~= 1 then
-        estado('eu dirijo o guincho: sem colisão, sem pista neste PC')
+        estado('eu dirijo o guincho: sem colisão, sem pista neste PC', g)
       elseif not souEu and d > cfg.raioPista then
         tirarPlataforma(g, 'longe')
-        estado('guincho ' .. g.idx .. ' longe')
+        estado('guincho ' .. g.idx .. ' longe', g)
       elseif not physics.allowed() then
-        estado('ERRO: physics.allowed() = false')
+        estado('ERRO: physics.allowed() = false', g)
       elseif (g.falhouHa or 0) > 0 then
         g.falhouHa = g.falhouHa - dt
       else
@@ -507,7 +510,7 @@ local function atualizarMovel(dt, eu)
           log(string.format('pista refeita %d vezes, média %.2f ms por vez', quadrosPista, tempoPista / quadrosPista * 1000))
           tempoPista, quadrosPista = 0, 0
         end
-        estado('guincho ' .. g.idx .. ': plataforma sempre pronta')
+        estado('guincho ' .. g.idx .. ': plataforma sempre pronta', g)
       end
       if not souEu and d < dmin then dmin, maisPerto = d, g end
     end
@@ -539,7 +542,7 @@ local function atualizarParado(dt, eu)
       if g.pronto then fantasmaGuincho(g, true)
       elseif g.fantasma and not alguemDentro(g, c) then fantasmaGuincho(g, false) end
       estado('guincho ' .. g.idx .. (g.pronto and ': plataforma pronta' or g.parado > 0 and ': parado' or ': andando')
-        .. (g.fantasma and ', sem colisão' or ', com colisão'))
+        .. (g.fantasma and ', sem colisão' or ', com colisão'), g)
       if not souEu and eu then
         local d = (c.position - eu.position):length()
         if d < dmin then dmin, maisPerto = d, g end
