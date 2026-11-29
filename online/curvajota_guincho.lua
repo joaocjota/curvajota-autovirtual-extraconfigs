@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.6
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.7
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -48,7 +48,8 @@ local cfg = ac.configValues({
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 1,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
-  raioPista = 80,         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
+  raioPista = 80,
+  quadrosApagar = 2,      -- quadros que a pista velha fica antes de ser apagada (evita erro do Embree)         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
   adiantar = 0.0,         -- s extras de adiantamento da pista na direção do movimento do guincho
   -- vitória
   tempoVitoria = 5.0,     -- s com 4 rodas na plataforma, parado em relação ao guincho
@@ -59,7 +60,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.6 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.7 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -326,6 +327,10 @@ local function tirarPlataforma(g, motivo)
     pcall(g.superficie)
     g.superficie = nil
   end
+  if g.velhas then
+    for _, v in ipairs(g.velhas) do pcall(v.d) end
+    g.velhas = nil
+  end
   if g.pronto then log('plataforma retirada do guincho', g.idx, motivo or '') end
   g.pronto = false
 end
@@ -418,14 +423,32 @@ local function verificarVitoria(dt, eu, g, dmin)
 end
 
 -- ===== MODO 3: sempre pronto (pista refeita a cada quadro) =====
+local quadro = 0
 local function refazerMovel(g, c, dt)
+  if g.velhas then
+    while g.velhas[1] and quadro - g.velhas[1].q >= cfg.quadrosApagar do
+      pcall(g.velhas[1].d)
+      table.remove(g.velhas, 1)
+    end
+  end
+  -- guincho parado (mesma pose e mesma animação): não refaz
+  local T = c.bodyTransform
+  if g.superficie and g.ultPos and (T.position - g.ultPos):length() < 0.005 and (T.look - g.ultLook):length() < 0.0005
+    and g.anim == g.ultAnim then return end
   local ok, err = pcall(function()
     local v, idx = montarMalha(g, c, dt * 0.5 + cfg.adiantar)
     local cor = cfg.mostrarContorno == 1 and rgbm(0, 1, 0, 1) or nil
     local nova = physics.addTrackSurface(v, idx, cfg.superficie, nil, cor)
-    if g.superficie then pcall(g.superficie) end -- tira a velha só depois de pôr a nova (sem buraco)
+    -- a velha só sai alguns quadros depois: a thread de física ainda pode estar usando a geometria dela
+    -- (apagar na hora gerava "Intel Embree error: invalid geometry ID" no log)
+    if g.superficie then
+      g.velhas = g.velhas or {}
+      table.insert(g.velhas, { d = g.superficie, q = quadro })
+    end
     g.superficie = nova
+    g.ultPos, g.ultLook, g.ultAnim = T.position:clone(), T.look:clone(), g.anim
   end)
+
   if not ok then
     log('ERRO ao refazer plataforma:', err)
     g.falhouHa = 5
@@ -596,6 +619,7 @@ local function atualizarAndando(dt, eu, euSouGuincho)
 end
 
 local function atualizar(dt)
+  quadro = quadro + 1
   procuraHa = procuraHa + dt
   if procuraHa > 5 then procuraHa = 0; procurarGuinchos() end
   local euSouGuincho = perfilDe(ac.getCarID(0)) ~= nil
