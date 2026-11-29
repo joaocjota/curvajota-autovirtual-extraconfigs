@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.13
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.14
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -48,6 +48,9 @@ local cfg = ac.configValues({
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 0,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
+  furos = 1,              -- 1 = furos no piso em cima das rodas do próprio guincho (perfil com 'furos')
+  furoLargura = 0.16,     -- m (lateral)
+  furoComprimento = 0.40, -- m (frente/trás; folga para o guincho andar dentro do quadro)
   raioPista = 20,         -- m: só monta a pista quando um carro está até essa distância do guincho
   refazerCada = 1,        -- refaz a pista a cada N quadros (2 = metade dos avisos Embree, um pouco menos precisa)
   bordaAltura = 0.10,     -- m: borda baixa inclinada nas laterais do piso (0 = sem borda)
@@ -65,7 +68,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.13 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.14 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -95,6 +98,8 @@ local PERFIS = {
     -- O collider do Portitor é só cabine + laje embaixo do piso (y 0,50 a 0,85), nada acima do piso nem na rampa,
     -- então o carro em cima da plataforma (rodas em y 0,95) não encosta nele.
     fantasma = false,
+    -- ponto de raycast das rodas traseiras do próprio guincho (x ±0,92, z -2,80): furo no piso em cima delas
+    furos = { { x = 0.92, z = -2.80 } },
     largura = 1.275, frenteZ = 1.70, trasZ = -5.80, frenteY = 0.95, trasY = 0.95,
     rampa = 4.10, pontaLocal = 0.06, parede = 1.2, -- rampa = comprimento na horizontal (4,20 m na inclinação)
   },
@@ -329,7 +334,39 @@ local function montarMalha(g, c, adiantar)
   local function quad(a, b, c, d)
     for _, t in ipairs({ a, b, c, c, b, d, a, c, b, c, d, b }) do idx[#idx + 1] = t end
   end
-  quad(1, 2, 5, 6)              -- piso
+  if pf.furos and #pf.furos > 0 and cfg.furos == 1 then
+    -- piso em grade com furos em cima do ponto de raycast das rodas do próprio guincho: no PC de quem sobe o
+    -- guincho remoto também é simulado e a roda dele "pisava" no piso, o guincho afundava/pulava e jogava o carro
+    local xs, zs = { -Li, Li }, { zT, zF }
+    local hw, hl = cfg.furoLargura * 0.5, cfg.furoComprimento * 0.5
+    for _, f in ipairs(pf.furos) do
+      for _, sx in ipairs({ -1, 1 }) do
+        xs[#xs + 1] = sx * f.x - hw; xs[#xs + 1] = sx * f.x + hw
+      end
+      zs[#zs + 1] = f.z - hl; zs[#zs + 1] = f.z + hl
+    end
+    table.sort(xs); table.sort(zs)
+    local function dentroFuro(x, z)
+      for _, f in ipairs(pf.furos) do
+        if math.abs(math.abs(x) - f.x) < hw and math.abs(z - f.z) < hl then return true end
+      end
+      return false
+    end
+    local function yDe(z) return yT + (yF - yT) * (z - zT) / (zF - zT) end
+    for i = 1, #xs - 1 do
+      for j = 1, #zs - 1 do
+        local x0, x1, z0, z1 = xs[i], xs[i + 1], zs[j], zs[j + 1]
+        if x1 - x0 > 1e-4 and z1 - z0 > 1e-4 and not dentroFuro((x0 + x1) * 0.5, (z0 + z1) * 0.5) then
+          local n = #v
+          v[n + 1] = P(x0, yDe(z1), z1); v[n + 2] = P(x1, yDe(z1), z1)
+          v[n + 3] = P(x0, yDe(z0), z0); v[n + 4] = P(x1, yDe(z0), z0)
+          quad(n, n + 1, n + 2, n + 3)
+        end
+      end
+    end
+  else
+    quad(1, 2, 5, 6)              -- piso
+  end
   quad(0, 1, 4, 5)              -- borda esquerda (sobe para fora: empurra a roda de volta para o meio)
   quad(2, 3, 6, 7)              -- borda direita
   quad(8, 9, 10, 11)            -- rampa
