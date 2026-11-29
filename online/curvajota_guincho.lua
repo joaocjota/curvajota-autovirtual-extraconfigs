@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.10
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.11
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -48,7 +48,8 @@ local cfg = ac.configValues({
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 1,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
-  raioPista = 40,
+  raioPista = 20,         -- m: só monta a pista quando um carro está até essa distância do guincho
+  refazerCada = 1,        -- refaz a pista a cada N quadros (2 = metade dos avisos Embree, um pouco menos precisa)
   bordaAltura = 0.10,     -- m: borda baixa inclinada nas laterais do piso (0 = sem borda)
   bordaLargura = 0.20,    -- m: largura da borda (sobe de 0 até bordaAltura)
   quadrosApagar = 2,      -- quadros que a pista velha fica antes de ser apagada (evita erro do Embree)         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
@@ -62,7 +63,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.10 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.11 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -492,18 +493,35 @@ local function atualizarMovel(dt, eu)
     else
       fantasmaGuincho(g, true)
       local d = (not souEu and eu) and (c.position - eu.position):length() or 1e9
+      -- distância que decide se a pista é montada: no PC de quem dirige, a do carro mais perto do guincho
+      local dPista = d
+      if souEu then
+        dPista = 1e9
+        local sim = ac.getSim()
+        for i = 1, sim.carsCount - 1 do
+          local o = ac.getCar(i)
+          if o and o.isConnected and o.isActive then
+            local dd = (o.position - c.position):length()
+            if dd < dPista then dPista = dd end
+          end
+        end
+      end
+      g.pula = (g.pula or 0) + 1
       if souEu and cfg.pistaNoMotorista ~= 1 then
         estado('eu dirijo o guincho: sem colisão, sem pista neste PC', g)
-      elseif not souEu and d > cfg.raioPista then
+      elseif dPista > cfg.raioPista then
         tirarPlataforma(g, 'longe')
         estado('guincho ' .. g.idx .. ' longe', g)
       elseif not physics.allowed() then
         estado('ERRO: physics.allowed() = false', g)
       elseif (g.falhouHa or 0) > 0 then
         g.falhouHa = g.falhouHa - dt
+      elseif g.superficie and g.pula < cfg.refazerCada then
+        -- refaz só a cada N quadros (menos avisos Embree no log)
       else
+        g.pula = 0
         local t0 = os.clock()
-        refazerMovel(g, c, dt)
+        refazerMovel(g, c, dt * cfg.refazerCada)
         tempoPista = tempoPista + (os.clock() - t0)
         quadrosPista = quadrosPista + 1
         if quadrosPista >= 300 then
