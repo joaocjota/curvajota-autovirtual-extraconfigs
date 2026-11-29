@@ -1,161 +1,188 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP).
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3
 --
--- Um jogador dirige o guincho (por padrão o carro ga_ford_transit_carro). Quando ele
--- para, a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface) no
--- lugar exato dele, em todos os PCs, e o casco do guincho deixa de colidir com os
--- outros carros. Assim o carro sobe com as rodas, sem atravessar e sem ser ejetado.
--- Quando o guincho volta a andar, a plataforma some e o casco volta a colidir.
---
--- Vence quem ficar primeiro com as 4 rodas na plataforma, parado, pelo tempo
--- configurado. O aviso vai para todo mundo por ac.OnlineEvent.
+-- Um jogador dirige o guincho (por padrão o carro ga_ford_transit_carro), parado ou ANDANDO.
+-- No Assetto a roda só enxerga a pista, nunca outro carro. Por isso:
+--   1. o casco do guincho deixa de colidir com os carros (em todos os PCs, inclusive no de quem dirige);
+--   2. cada PC simula, só para o PRÓPRIO carro, uma rampa + plataforma virtual presa ao guincho, rodando na
+--      thread de física (333 vezes por segundo): se a roda do carro entra na rampa ou na plataforma, o script
+--      empurra a roda para cima (mola + amortecedor) e aplica atrito e tração como um pneu simples, tudo em
+--      relação à velocidade do guincho. Assim dá para subir com ele andando e ser carregado;
+--   3. uma parede virtual na frente da plataforma (cabine) segura o carro.
+-- Vence quem ficar primeiro com as 4 rodas na plataforma, quase sem velocidade em relação ao guincho, pelo
+-- tempo configurado. O aviso vai para todos por ac.OnlineEvent.
 --
 -- Valores ajustáveis na seção [SCRIPT_...] do servidor (chaves em lowerCamelCase).
 
 local cfg = ac.configValues({
   carroGuincho = 'ga_ford_transit_carro', -- pasta do carro que faz o papel de guincho
-  noPlataforma = 'Tow_Truck_bed',          -- nó da plataforma no kn5 (anima com o EXTRA_B)
-  superficie = 'ROAD',                     -- KEY do surfaces.ini da pista usada na plataforma
-  velParado = 2.0,        -- km/h: abaixo disso o guincho conta como parado
-  tempoParado = 1.5,      -- s parado antes de criar a plataforma
-  tempoAnimacao = 4.5,    -- s de espera depois de mexer no EXTRA_B (animação de 4 s)
-  moveuRefazer = 0.25,    -- m: se o guincho andar mais que isso, a plataforma é refeita
-  -- plataforma no espaço do nó (medido no kn5 do GA Ford Transit v2.0)
+  fantasma = 1,           -- 1 = casco do guincho não colide com os carros (necessário para subir)
+  -- plataforma no espaço do nó Tow_Truck_bed (medido no kn5 do GA Ford Transit v2.0)
   largura = 0.95,         -- meia largura (m)
   frenteZ = 1.60,         -- z da frente da plataforma (m)
   trasZ = -3.55,          -- z do fim da plataforma (m)
   frenteY = 0.055,        -- altura do piso na frente (m)
   trasY = -0.06,          -- altura do piso no fim (m)
-  rampa = 2.4,            -- comprimento da rampa até o chão (m)
+  rampa = 2.4,            -- comprimento da rampa virtual até o chão, atrás da plataforma (m)
+  -- "pneu" virtual
+  mola = 120000,          -- N/m por roda
+  amortecedor = 6000,     -- N·s/m por roda
+  atrito = 1.0,           -- coeficiente de atrito
+  maxPenetra = 0.30,      -- m: abaixo disso a roda não é "pega" pela plataforma
   -- vitória
-  tempoVitoria = 3.0,     -- s com 4 rodas na plataforma e parado
-  velVitoria = 2.0,       -- km/h
-  margemRoda = 0.12,      -- m de folga na altura do contato da roda
+  tempoVitoria = 3.0,     -- s com 4 rodas na plataforma
+  velVitoria = 3.0,       -- km/h de diferença para o guincho
   umVencedor = 1,         -- 1 = um vencedor por sessão
-  -- depuração
-  mostrarContorno = 0,    -- 1 = desenha o contorno da plataforma criada
-  avisos = 1,             -- 1 = mostra avisos na tela (plataforma pronta, vencedor)
+  avisos = 1,
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('script carregado, guincho =', cfg.carroGuincho)
+log('v3 carregado, guincho =', cfg.carroGuincho, 'physics.allowed =', tostring(physics.allowed()))
 
--- estado por guincho (índice do carro -> tabela)
-local guinchos = {}
-local procuraHa = 99
-local vencedor = nil      -- nome do vencedor da sessão
-local meuTempoNaPlat = 0
-local avisouSemFisica = false
+-- dados trocados com a thread de física
+local shared = ac.connect({
+  ac.StructItem.key('cjGuinchoV3'),
+  ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
+  pos = ac.StructItem.vec3(), side = ac.StructItem.vec3(), up = ac.StructItem.vec3(), look = ac.StructItem.vec3(),
+  vel = ac.StructItem.vec3(), chaoY = ac.StructItem.float(),
+  raio0 = ac.StructItem.float(), raio1 = ac.StructItem.float(), raio2 = ac.StructItem.float(), raio3 = ac.StructItem.float(),
+  noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
+})
+
+-- ===== thread de física (333 Hz, só o meu carro, índice 0) =====
+local WORKER = [[
+local P = __input
+local S = ac.connect({
+  ac.StructItem.key('cjGuinchoV3'),
+  ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
+  pos = ac.StructItem.vec3(), side = ac.StructItem.vec3(), up = ac.StructItem.vec3(), look = ac.StructItem.vec3(),
+  vel = ac.StructItem.vec3(), chaoY = ac.StructItem.float(),
+  raio0 = ac.StructItem.float(), raio1 = ac.StructItem.float(), raio2 = ac.StructItem.float(), raio3 = ac.StructItem.float(),
+  noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
+})
+local ultimoSeq, idade = -1, 0
+local sinal = 1 -- sinal da rotação da roda andando para frente (calibrado fora da plataforma)
+local FLAG = { 4, 8, 16, 32 }
+local function cross(a, b) return vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) end
+local function clamp(x) if x > 1 then return 1 elseif x < -1 then return -1 end return x end
+local function perfil(z)
+  if z > P.frenteZ or z < P.trasZ - P.rampa then return nil end
+  if z >= P.trasZ then
+    local s = (P.frenteY - P.trasY) / (P.frenteZ - P.trasZ)
+    return P.trasY + s * (z - P.trasZ), s, true
+  end
+  local s = (P.trasY - S.chaoY) / P.rampa
+  return S.chaoY + s * (z - (P.trasZ - P.rampa)), s, false
+end
+function script.update(dt)
+  if S.ativo ~= 1 then S.noDeck = 0; return end
+  if S.seq ~= ultimoSeq then ultimoSeq = S.seq; idade = 0 else idade = idade + dt end
+  if idade > 0.5 then return end
+  local O = S.pos + S.vel * idade
+  local side, up, look = S.side, S.up, S.look
+  local frente = physics.getBodyTransform(0, -1).look
+  if S.forcaMax == 0 then
+    local vf = physics.getPointVelocity(0, physics.getBodyTransform(0, 2).position, false):dot(frente)
+    local w = physics.getWheelAngularSpeed(0, 2)
+    if math.abs(vf) > 3 and math.abs(w) > 1 then sinal = (w * vf > 0) and 1 or -1 end
+  end
+  local deck, fmax = 0, 0
+  for i = 0, 3 do
+    local W = physics.getBodyTransform(0, i)
+    local R = i == 0 and S.raio0 or i == 1 and S.raio1 or i == 2 and S.raio2 or S.raio3
+    local base = W.position - up * R
+    local d = base - O
+    local lx, ly, lz = d:dot(side), d:dot(up), d:dot(look)
+    if math.abs(lx) <= P.largura then
+      local h, s, ehDeck = perfil(lz)
+      if h then
+        local pen = h - ly
+        if pen > 0 and pen < P.maxPenetra then
+          local k = 1 / math.sqrt(1 + s * s)
+          local n = (up - look * s) * k
+          local vr = physics.getPointVelocity(0, base, false) - S.vel
+          local Fn = P.mola * pen * k - P.amortecedor * vr:dot(n)
+          if Fn > 0 then
+            if Fn > fmax then fmax = Fn end
+            local f = cross(n, W.side)
+            if f:length() > 0.1 then
+              f:normalize()
+              if f:dot(frente) < 0 then f = f * -1 end
+              local l = cross(n, f)
+              local mu = P.atrito * Fn
+              local Fl = clamp((sinal * physics.getWheelAngularSpeed(0, i) * R - vr:dot(f)) / 1.0) * mu
+              local Ft = -clamp(vr:dot(l) / 0.5) * mu
+              physics.addForce(0, base, false, n * Fn + f * Fl + l * Ft, false)
+              physics.addWheelTorque(0, FLAG[i + 1], -sinal * Fl * R)
+            else
+              physics.addForce(0, base, false, n * Fn, false)
+            end
+            if ehDeck then deck = deck + FLAG[i + 1] end
+          end
+        end
+      elseif lz > P.frenteZ and lz < P.frenteZ + 0.8 and ly < P.frenteY + 1.2 and ly > P.frenteY - 0.3 then
+        -- parede da cabine
+        local pen = lz - P.frenteZ
+        local vn = (physics.getPointVelocity(0, base, false) - S.vel):dot(look)
+        local F = P.mola * pen + P.amortecedor * math.max(0, vn)
+        if F > 0 then physics.addForce(0, base, false, look * -F, false) end
+      end
+    end
+  end
+  S.noDeck = deck
+  S.forcaMax = fmax
+end
+]]
+
+local worker, workerFalhou = nil, false
+local function ligarWorker()
+  if worker or workerFalhou then return end
+  if not physics.allowed() then
+    workerFalhou = true
+    log('ERRO: physics.allowed() = false')
+    if cfg.avisos == 1 then ac.setMessage('Guincho', 'Física de script não liberada: a plataforma não funciona.', nil, 8) end
+    return
+  end
+  worker = physics.startPhysicsWorker(WORKER, {
+    largura = cfg.largura, frenteZ = cfg.frenteZ, trasZ = cfg.trasZ, frenteY = cfg.frenteY, trasY = cfg.trasY,
+    rampa = cfg.rampa, mola = cfg.mola, amortecedor = cfg.amortecedor, atrito = cfg.atrito, maxPenetra = cfg.maxPenetra,
+  }, function(err)
+    log('ERRO na thread de física:', err)
+    worker, workerFalhou = nil, true
+  end)
+  log('thread de física ligada')
+end
+
+-- ===== base da plataforma =====
+-- pivô e inclinação medidos no kn5/ksanim do guincho (nó Tow_Truck_bed; EXTRA_B baixa a plataforma em 4 s)
+local PIVO_X, PIVO_Y = 0.101, 0.8841
+local PIVO_Z_REPOUSO, PIVO_Z_BAIXADA = -1.6527, -1.6893
+local INCL_REPOUSO, INCL_BAIXADA = math.rad(-0.76), math.rad(-6.75)
+
+local guinchos, procuraHa = {}, 99
+local vencedor, meuTempo = nil, 0
 
 local function procurarGuinchos()
   local sim = ac.getSim()
   for i = 0, sim.carsCount - 1 do
     if ac.getCarID(i) == cfg.carroGuincho and not guinchos[i] then
-      guinchos[i] = { idx = i, parado = 0, desdeExtra = 99, extra = nil, pronto = false }
+      guinchos[i] = { idx = i, fantasma = false, anim = -1 }
       log('guincho achado no carro', i, ac.getDriverName(i))
     end
   end
 end
 
--- base da plataforma: converte pontos do espaço da plataforma (nó Tow_Truck_bed) para o mundo e de volta.
--- Calculada pela transformação visual do carro (bodyTransform) + pivô e inclinação medidos no kn5/ksanim,
--- assim não depende de achar o nó (carro remoto longe usa LOD sem o nó).
-local PIVO_Y = 0.8841
-local PIVO_Z_REPOUSO, PIVO_Z_BAIXADA = -1.6527, -1.6893
-local INCL_REPOUSO, INCL_BAIXADA = math.rad(-0.76), math.rad(-6.75)
-
-local function basePlataforma(c)
+local function eixos(c, anim)
   local T = c.bodyTransform
-  if not T then return nil end
-  local baixada = c.extraB == true
-  local th = baixada and INCL_BAIXADA or INCL_REPOUSO
-  local pz = baixada and PIVO_Z_BAIXADA or PIVO_Z_REPOUSO
+  local th = INCL_REPOUSO + (INCL_BAIXADA - INCL_REPOUSO) * anim
+  local pz = PIVO_Z_REPOUSO + (PIVO_Z_BAIXADA - PIVO_Z_REPOUSO) * anim
   local cs, sn = math.cos(th), math.sin(th)
-  local B = { T = T:clone(), Ti = T:inverse() }
-  function B.toModel(p) -- rotação em X + pivô
-    return vec3(p.x + 0.101, PIVO_Y + p.y * cs - p.z * sn, pz + p.y * sn + p.z * cs)
-  end
-  function B.toWorld(p) return B.T:transformPoint(B.toModel(p)) end
-  function B.toLocal(w)
-    local m = B.Ti:transformPoint(w)
-    local x, y, z = m.x - 0.101, m.y - PIVO_Y, m.z - pz
-    return vec3(x, y * cs + z * sn, -y * sn + z * cs)
-  end
-  B.pos = B.toWorld(vec3(0, 0, 0))
-  return B
+  local o = T:transformPoint(vec3(PIVO_X, PIVO_Y, pz))
+  local up = T:transformVector(vec3(0, cs, sn)):normalize()
+  local look = T:transformVector(vec3(0, -sn, cs)):normalize()
+  local side = T:transformVector(vec3(1, 0, 0)):normalize()
+  return o, side, up, look
 end
 
--- monta os vértices (mundo) e índices: plataforma + rampa até o chão
-local function montarMalha(B)
-  local w, fz, tz = cfg.largura, cfg.frenteZ, cfg.trasZ
-  local fy, ty = cfg.frenteY + 0.01, cfg.trasY + 0.01
-  local p = function(x, y, z) return B.toWorld(vec3(x, y, z)) end
-  local FL, FR = p(w, fy, fz), p(-w, fy, fz)
-  local TL, TR = p(w, ty, tz), p(-w, ty, tz)
-  -- ponta da rampa: atrás do fim da plataforma, na horizontal, apoiada no chão
-  local tras = B.toWorld(vec3(0, 0, -1)) - B.pos
-  tras.y = 0
-  if tras:length() < 0.01 then tras = vec3(0, 0, -1) end
-  tras:normalize():scale(cfg.rampa)
-  local function noChao(pt)
-    local alvo = pt + tras
-    local dist = physics.raycastTrack(alvo + vec3(0, 2, 0), vec3(0, -1, 0), 6)
-    if dist >= 0 then alvo.y = alvo.y + 2 - dist - 0.03 else alvo.y = alvo.y - 0.6 end
-    return alvo
-  end
-  local RL, RR = noChao(TL), noChao(TR)
-  local v = { FL, FR, TL, TR, RL, RR }
-  -- dois lados de cada triângulo, para não depender da ordem dos vértices
-  local idx = {
-    0, 1, 2, 2, 1, 3,  0, 2, 1, 2, 3, 1,   -- plataforma
-    2, 3, 4, 4, 3, 5,  2, 4, 3, 4, 5, 3,   -- rampa
-  }
-  return v, idx
-end
-
-local function desfazer(g, motivo)
-  if g.superficie then
-    pcall(g.superficie)
-    g.superficie = nil
-    log('plataforma retirada do carro', g.idx, motivo or '')
-  end
-  if g.semColisao then
-    pcall(physics.disableCarCollisions, g.idx, false, true)
-    g.semColisao = false
-  end
-  g.pronto = false
-end
-
-local function criar(g, B)
-  desfazer(g, 'refazendo')
-  if not physics.allowed() then
-    if not avisouSemFisica then
-      avisouSemFisica = true
-      log('ERRO: physics.allowed() = false; a pista precisa liberar a física de scripts')
-      if cfg.avisos == 1 then
-        ac.setMessage('Guincho', 'Esta pista não libera física de script: a plataforma não fica sólida.', nil, 8)
-      end
-    end
-    return
-  end
-  local ok, err = pcall(function()
-    local v, idx = montarMalha(B)
-    local cor = cfg.mostrarContorno == 1 and rgbm(0, 1, 0, 1) or nil
-    g.superficie = physics.addTrackSurface(v, idx, cfg.superficie, nil, cor)
-    physics.disableCarCollisions(g.idx, true, true)
-    g.semColisao = true
-    g.pos = B.pos
-    g.base = B
-    g.pronto = true
-  end)
-  if ok then
-    log('plataforma criada no carro', g.idx, 'baixada =', tostring(ac.getCar(g.idx).extraB), 'em', tostring(B.pos))
-    if cfg.avisos == 1 then ac.setMessage('Guincho parado', 'A plataforma está liberada: suba e pare em cima!', nil, 4) end
-  else
-    log('ERRO ao criar plataforma:', err)
-  end
-end
-
--- vitória: aviso para todos
 local eventoVitoria = ac.OnlineEvent({
   ac.StructItem.key('cjGuinchoVence1'),
   tempo = ac.StructItem.int32(),
@@ -164,31 +191,14 @@ local eventoVitoria = ac.OnlineEvent({
   local nome = sender and ac.getDriverName(sender.index) or '?'
   vencedor = nome
   log('vencedor:', nome, msg.tempo)
-  if cfg.avisos == 1 then ac.setMessage('VENCEDOR!', nome .. ' parou em cima do guincho!', nil, 10) end
+  if cfg.avisos == 1 then ac.setMessage('VENCEDOR!', nome .. ' subiu e parou em cima do guincho!', nil, 10) end
 end)
 
-ac.onSessionStart(function()
-  vencedor = nil
-  meuTempoNaPlat = 0
-end)
+ac.onSessionStart(function() vencedor = nil; meuTempo = 0 end)
 
-local function rodasNaPlataforma(eu, g)
-  for i = 0, 3 do
-    local c = eu.wheels[i].contactPoint
-    local l = g.base.toLocal(c)
-    if math.abs(l.x) > cfg.largura or l.z > cfg.frenteZ or l.z < cfg.trasZ then return false end
-    local t = (l.z - cfg.trasZ) / (cfg.frenteZ - cfg.trasZ)
-    local piso = cfg.trasY + (cfg.frenteY - cfg.trasY) * t
-    if math.abs(l.y - piso) > cfg.margemRoda then return false end
-  end
-  return true
-end
-
-local function estado(g, txt, c)
-  if g.estado ~= txt then
-    g.estado = txt
-    log('guincho', g.idx, txt, string.format('vel=%.1f km/h extraB=%s', c.speedKmh, tostring(c.extraB)))
-  end
+local estadoLog = nil
+local function estado(txt)
+  if estadoLog ~= txt then estadoLog = txt; log(txt) end
 end
 
 local function atualizar(dt)
@@ -198,56 +208,72 @@ local function atualizar(dt)
   local euSouGuincho = ac.getCarID(0) == cfg.carroGuincho
   local eu = ac.getCar(0)
 
+  -- casco do guincho sem colisão com carros (no PC de todos, inclusive de quem dirige)
   for _, g in pairs(guinchos) do
     local c = ac.getCar(g.idx)
-    if not c or not c.isConnected or not c.isActive then
-      desfazer(g, 'guincho saiu')
-    elseif euSouGuincho then
-      -- quem dirige o guincho não precisa da plataforma (e ela brigaria com o próprio casco)
-      desfazer(g)
-      estado(g, 'eu dirijo o guincho: sem plataforma neste PC', c)
-    else
-      if g.extra ~= c.extraB then g.extra = c.extraB; g.desdeExtra = 0 end
-      g.desdeExtra = g.desdeExtra + dt
-      if c.speedKmh < cfg.velParado then g.parado = g.parado + dt else g.parado = 0 end
-
-      local B = basePlataforma(c)
-      if g.pronto and B and (B.pos - g.pos):length() > cfg.moveuRefazer then
-        desfazer(g, 'guincho andou')
-      end
-      if g.pronto and g.desdeExtra < 0.1 then desfazer(g, 'plataforma mexendo') end
-      if g.pronto then
-        estado(g, 'plataforma pronta', c)
-      elseif g.parado < cfg.tempoParado then
-        estado(g, 'andando', c)
-      elseif g.desdeExtra < cfg.tempoAnimacao then
-        estado(g, 'parado, esperando a animacao da plataforma', c)
-      elseif not B then
-        estado(g, 'parado, mas sem bodyTransform', c)
-      else
-        estado(g, 'parado, criando plataforma', c)
-        criar(g, B)
-        if not g.pronto then g.parado = -5 end -- não tentar de novo a cada quadro
-      end
+    local quer = cfg.fantasma == 1 and c ~= nil and c.isConnected and c.isActive
+    local alvo = euSouGuincho and 0 or g.idx
+    if quer and not g.fantasma then
+      physics.disableCarCollisions(alvo, true, true)
+      g.fantasma = true
+      log('casco do guincho', g.idx, 'sem colisão com carros (alvo', alvo, ')')
+    elseif not quer and g.fantasma then
+      physics.disableCarCollisions(alvo, false, true)
+      g.fantasma = false
     end
   end
+  if euSouGuincho or not eu then
+    shared.ativo = 0
+    estado('eu dirijo o guincho: sem plataforma virtual neste PC')
+    return
+  end
 
-  -- checagem do meu carro em cima de algum guincho
-  if euSouGuincho or not eu or (vencedor and cfg.umVencedor == 1) then return end
-  local emCima = false
+  -- guincho mais próximo (até 60 m)
+  local melhor, dmin = nil, 60
   for _, g in pairs(guinchos) do
-    if g.pronto and rodasNaPlataforma(eu, g) then emCima = true break end
-  end
-  if emCima and eu.speedKmh < cfg.velVitoria then
-    meuTempoNaPlat = meuTempoNaPlat + dt
-    if meuTempoNaPlat >= cfg.tempoVitoria then
-      -- manda uma vez só; se o servidor recusar (limite de mensagens), tenta de novo no próximo quadro
-      if eventoVitoria({ tempo = math.floor(ac.getSim().currentSessionTime) }, true) then
-        meuTempoNaPlat = -1e9
-      end
+    local c = ac.getCar(g.idx)
+    if c and c.isConnected and c.isActive then
+      local alvo = c.extraB and 1 or 0
+      if g.anim < 0 then g.anim = alvo end
+      g.anim = g.anim + math.max(-dt / 4, math.min(dt / 4, alvo - g.anim))
+      local d = (c.position - eu.position):length()
+      if d < dmin then dmin, melhor = d, g end
     end
-  elseif meuTempoNaPlat > 0 then
-    meuTempoNaPlat = 0
+  end
+  if not melhor then shared.ativo = 0; estado('nenhum guincho perto'); return end
+
+  ligarWorker()
+  local c = ac.getCar(melhor.idx)
+  local o, side, up, look = eixos(c, melhor.anim)
+  -- altura do chão na ponta da rampa, em coordenadas da plataforma
+  local ponta = o + look * (cfg.trasZ - cfg.rampa) + up * cfg.trasY
+  local dist = physics.raycastTrack(ponta + vec3(0, 3, 0), vec3(0, -1, 0), 8)
+  local chaoY = cfg.trasY - 0.6
+  if dist >= 0 then chaoY = (ponta + vec3(0, 3 - dist - 0.02, 0) - o):dot(up) end
+  shared.pos = o; shared.side = side; shared.up = up; shared.look = look
+  shared.vel = c.velocity
+  shared.chaoY = chaoY
+  shared.raio0 = eu.wheels[0].tyreRadius; shared.raio1 = eu.wheels[1].tyreRadius
+  shared.raio2 = eu.wheels[2].tyreRadius; shared.raio3 = eu.wheels[3].tyreRadius
+  shared.seq = (shared.seq + 1) % 1000000
+  shared.ativo = 1
+  estado('plataforma virtual ativa no guincho ' .. melhor.idx)
+  if shared.forcaMax > 0 and not melhor.avisouContato then
+    melhor.avisouContato = true
+    log('primeiro contato com a rampa/plataforma, força', math.floor(shared.forcaMax), 'N')
+  end
+
+  -- vitória: 4 rodas na plataforma (bits 4+8+16+32 = 60) e quase parado em relação ao guincho
+  if vencedor and cfg.umVencedor == 1 then return end
+  local relKmh = (eu.velocity - c.velocity):length() * 3.6
+  if shared.noDeck == 60 and relKmh < cfg.velVitoria then
+    meuTempo = meuTempo + dt
+    if meuTempo >= cfg.tempoVitoria then
+      if eventoVitoria({ tempo = math.floor(ac.getSim().currentSessionTime) }, true) then meuTempo = -1e9 end
+    end
+  elseif meuTempo > 0 then
+    -- tolera tremidas curtas (roda saindo do piso por um instante)
+    meuTempo = math.max(0, meuTempo - dt * 3)
   end
 end
 
