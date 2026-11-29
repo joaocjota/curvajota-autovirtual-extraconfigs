@@ -1092,6 +1092,8 @@ local PECAS_CARRO = {
     asa_9 = { arq = 'p500_destroco_asa_9.kn5', piv = vec3(0.0000, 1.3092, -1.3237), c = vec3(-0.505, 1.261, -1.669), h = vec3(0.010, 0.089, 0.250), kg = 0.70 },
   },
 }
+-- 29/11: versão travada para o servidor usa os mesmos pedaços da cópia de teste (bordas ~5 cm)
+PECAS_CARRO.cj_kwid_p500_v0939_detritos10_aero = PECAS_CARRO.cj_kwid_p500_v0939_detritos10_teste
 local IDS = {}
 for id in pairs(PECAS) do IDS[#IDS + 1] = id end
 table.sort(IDS)
