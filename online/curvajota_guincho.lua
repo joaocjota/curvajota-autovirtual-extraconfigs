@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.8
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.9
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -49,6 +49,8 @@ local cfg = ac.configValues({
   pistaNoMotorista = 1,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
   raioPista = 80,
+  bordaAltura = 0.10,     -- m: borda baixa inclinada nas laterais do piso (0 = sem borda)
+  bordaLargura = 0.20,    -- m: largura da borda (sobe de 0 até bordaAltura)
   quadrosApagar = 2,      -- quadros que a pista velha fica antes de ser apagada (evita erro do Embree)         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
   adiantar = 0.0,         -- s extras de adiantamento da pista na direção do movimento do guincho
   -- vitória
@@ -60,7 +62,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.8 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.9 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -279,6 +281,8 @@ local function estado(txt)
 end
 
 -- ===== MODO 1: parado = pedaço de pista =====
+-- velocidade pelo vetor (speedKmh de carro remoto vem errado: 350-410 km/h no log de 29/11)
+local function kmh(c) return c.velocity:length() * 3.6 end
 local function ponto(o, side, up, look, x, y, z) return o + side * x + up * y + look * z end
 
 local function chaoDaRampa(pf, o, side, up, look, pivoY)
@@ -297,16 +301,28 @@ local function montarMalha(g, c, adiantar)
   if adiantar and adiantar ~= 0 then o = o + c.velocity * adiantar end
   local chaoY = chaoDaRampa(pf, o, side, up, look, pivoY)
   local L = pf.largura
+  local h, bw = cfg.bordaAltura, math.min(cfg.bordaLargura, L * 0.4)
+  local Li = L - bw
+  local function P(x, y, z) return ponto(o, side, up, look, x, y, z) end
+  local yF, yT, zF, zT = pf.frenteY, pf.trasY, pf.frenteZ, pf.trasZ
   local v = {
-    ponto(o, side, up, look, -L, pf.frenteY, pf.frenteZ), ponto(o, side, up, look, L, pf.frenteY, pf.frenteZ),
-    ponto(o, side, up, look, -L, pf.trasY, pf.trasZ), ponto(o, side, up, look, L, pf.trasY, pf.trasZ),
-    ponto(o, side, up, look, -L, chaoY, pf.trasZ - pf.rampa), ponto(o, side, up, look, L, chaoY, pf.trasZ - pf.rampa),
+    -- frente: borda esq. (alto), piso esq., piso dir., borda dir. (alto)
+    P(-L, yF + h, zF), P(-Li, yF, zF), P(Li, yF, zF), P(L, yF + h, zF),   -- 0..3
+    -- fim da plataforma
+    P(-L, yT + h, zT), P(-Li, yT, zT), P(Li, yT, zT), P(L, yT + h, zT),   -- 4..7
+    -- rampa: emenda (largura toda, no nível do piso) e ponta no chão
+    P(-L, yT, zT), P(L, yT, zT),                                           -- 8, 9
+    P(-L, chaoY, zT - pf.rampa), P(L, chaoY, zT - pf.rampa),               -- 10, 11
   }
-  -- dois lados de cada triângulo, para não depender da ordem dos vértices
-  local idx = {
-    0, 1, 2, 2, 1, 3,  0, 2, 1, 2, 3, 1,   -- plataforma
-    2, 3, 4, 4, 3, 5,  2, 4, 3, 4, 5, 3,   -- rampa
-  }
+  -- quadrilátero a,b (frente) c,d (trás), com os dois lados de cada triângulo
+  local idx = {}
+  local function quad(a, b, c, d)
+    for _, t in ipairs({ a, b, c, c, b, d, a, c, b, c, d, b }) do idx[#idx + 1] = t end
+  end
+  quad(1, 2, 5, 6)              -- piso
+  quad(0, 1, 4, 5)              -- borda esquerda (sobe para fora: empurra a roda de volta para o meio)
+  quad(2, 3, 6, 7)              -- borda direita
+  quad(8, 9, 10, 11)            -- rampa
   g.base = { o = o, side = side, up = up, look = look }
   return v, idx
 end
@@ -405,12 +421,12 @@ local function verificarVitoria(dt, eu, g, dmin)
   end
   local relKmh = (eu.velocity - c.velocity):length() * 3.6
   local minG = modoAtual == 3 and cfg.guinchoMinKmh or 0
-  local andando = c.speedKmh >= minG
+  local andando = kmh(c) >= minG
   diagHa = diagHa + dt
   if dmin < 15 and diagHa > 1 then
     diagHa = 0
     log(string.format('diag: dist=%.1f m rodas na plataforma=%d %s rel=%.1f km/h guincho=%.1f km/h tempo=%.1f',
-      dmin, nas, info, relKmh, c.speedKmh, math.max(0, meuTempo)))
+      dmin, nas, info, relKmh, kmh(c), math.max(0, meuTempo)))
   end
   if nas == 4 and relKmh < cfg.velVitoria and andando then
     if meuTempo <= 0 and cfg.avisos == 1 then ac.setMessage('Em cima do guincho!', 'Fique parado nele por ' .. cfg.tempoVitoria .. ' s', nil, 2) end
@@ -509,7 +525,7 @@ local function atualizarParado(dt, eu)
       fantasmaGuincho(g, false)
     else
       g.parado = (g.parado or 0)
-      if c.speedKmh < cfg.velParado then g.parado = g.parado + dt else g.parado = 0 end
+      if kmh(c) < cfg.velParado then g.parado = g.parado + dt else g.parado = 0 end
       local animParada = g.anim == 0 or g.anim == 1
       if g.pronto then
         local andou = (c.position - g.pos):length() > cfg.moveuDesfazer
