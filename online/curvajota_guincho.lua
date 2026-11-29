@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.5
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.6
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -46,6 +46,8 @@ local cfg = ac.configValues({
   atrito = 1.0,           -- coeficiente de atrito
   maxPenetra = 0.30,      -- m: abaixo disso a roda não é "pega" pela plataforma
   -- modo 3 (sempre pronto)
+  pistaNoMotorista = 1,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
+                          --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
   raioPista = 80,         -- m: só monta a pista do guincho que estiver até essa distância do meu carro
   adiantar = 0.0,         -- s extras de adiantamento da pista na direção do movimento do guincho
   -- vitória
@@ -57,7 +59,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.5 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.6 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -447,9 +449,9 @@ local function atualizarMovel(dt, eu)
     else
       fantasmaGuincho(g, true)
       local d = (not souEu and eu) and (c.position - eu.position):length() or 1e9
-      if souEu then
+      if souEu and cfg.pistaNoMotorista ~= 1 then
         estado('eu dirijo o guincho: sem colisão, sem pista neste PC')
-      elseif d > cfg.raioPista then
+      elseif not souEu and d > cfg.raioPista then
         tirarPlataforma(g, 'longe')
         estado('guincho ' .. g.idx .. ' longe')
       elseif not physics.allowed() then
@@ -490,7 +492,7 @@ local function atualizarParado(dt, eu)
         if andou then tirarPlataforma(g, 'guincho andou')
         elseif g.anim ~= g.animFeita then tirarPlataforma(g, 'plataforma mexendo') end
       elseif g.parado >= cfg.tempoParado and animParada and (g.falhouHa or 0) <= 0 then
-        if criarPlataforma(g, c, souEu) then g.animFeita = g.anim else g.falhouHa = 5 end
+        if criarPlataforma(g, c, souEu and cfg.pistaNoMotorista ~= 1) then g.animFeita = g.anim else g.falhouHa = 5 end
       end
       if g.falhouHa and g.falhouHa > 0 then g.falhouHa = g.falhouHa - dt end
       -- sem colisão enquanto a plataforma existe; volta quando ninguém estiver em cima/dentro
