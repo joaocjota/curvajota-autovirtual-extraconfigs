@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.7
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.8
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -60,7 +60,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.7 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.8 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -83,8 +83,9 @@ local PERFIS = {
   -- 2,55 x 7,5 m, piso a 0,95 m, rampa fixa de 4,20 m (12°) até 6 cm do chão, cabeceira de 1,2 m.
   -- MEDIDAS PROVISÓRIAS de z (frente/fim) e do y do chão: trocar pelas medidas do kn5 montado.
   cj_portitor_ = {
-    -- pivô = origem do modelo (no chão, meio do entre-eixos) no espaço do corpo: GRAPHICS_OFFSET 0,-1.000,0.280
-    pivo = { 0, -1.0, 0.28 }, incl = 0,
+    -- pivô = origem do modelo (no chão, meio do entre-eixos). O bodyTransform do CSP já é a origem do modelo
+    -- (diag no jogo, 29/11: roda no chão dava y=1,00 com pivô {0,-1,0.28}), então o pivô é {0,0,0}
+    pivo = { 0, 0, 0 }, incl = 0,
     largura = 1.275, frenteZ = 1.70, trasZ = -5.80, frenteY = 0.95, trasY = 0.95,
     rampa = 4.10, pontaLocal = 0.06, parede = 1.2, -- rampa = comprimento na horizontal (4,20 m na inclinação)
   },
