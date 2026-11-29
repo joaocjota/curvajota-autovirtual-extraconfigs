@@ -14,15 +14,8 @@
 -- Valores ajustáveis na seção [SCRIPT_...] do servidor (chaves em lowerCamelCase).
 
 local cfg = ac.configValues({
-  carroGuincho = 'ga_ford_transit_carro', -- pasta do carro que faz o papel de guincho
+  carroGuincho = '',      -- opcional: pasta de outro carro para usar como guincho (usa o perfil 'padrao')
   fantasma = 1,           -- 1 = casco do guincho não colide com os carros (necessário para subir)
-  -- plataforma no espaço do nó Tow_Truck_bed (medido no kn5 do GA Ford Transit v2.0)
-  largura = 0.95,         -- meia largura (m)
-  frenteZ = 1.60,         -- z da frente da plataforma (m)
-  trasZ = -3.55,          -- z do fim da plataforma (m)
-  frenteY = 0.055,        -- altura do piso na frente (m)
-  trasY = -0.06,          -- altura do piso no fim (m)
-  rampa = 2.4,            -- comprimento da rampa virtual até o chão, atrás da plataforma (m)
   -- "pneu" virtual
   mola = 120000,          -- N/m por roda
   amortecedor = 6000,     -- N·s/m por roda
@@ -36,7 +29,42 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3 carregado, guincho =', cfg.carroGuincho, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.2 carregado, physics.allowed =', tostring(physics.allowed()))
+
+-- ===== perfis por carro-guincho =====
+-- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
+-- (x, y, z) e uma inclinação em X (graus, negativo baixa a traseira); a plataforma é descrita no espaço
+-- desse pivô: meia largura, z da frente e do fim, altura do piso na frente e no fim. 'baixada' (opcional)
+-- é o pivô/inclinação com o EXTRA_B ligado (animação de 'animS' s). Rampa atrás do fim da plataforma:
+-- 'rampa' m de comprimento; 'pontaY' = altura (modelo) da ponta da rampa, ou nil para achar o chão.
+-- 'parede' = altura da parede/cabeceira na frente da plataforma.
+local PERFIS = {
+  -- GA Modding Ford Transit carro attrezzi v2.0 (de terceiro), medido no kn5/ksanim
+  ga_ford_transit_carro = {
+    pivo = { 0.101, 0.8841, -1.6527 }, incl = -0.76,
+    baixada = { pivo = { 0.101, 0.8841, -1.6893 }, incl = -6.75 }, animS = 4,
+    largura = 0.95, frenteZ = 1.60, trasZ = -3.55, frenteY = 0.055, trasY = -0.06,
+    rampa = 2.4, pontaY = nil, parede = 1.2,
+  },
+  -- Guincho próprio Curva Jota (thread "Criar guincho próprio para a corrida"): plataforma fixa e plana,
+  -- 2,55 x 7,5 m, piso a 0,80 m, rampa fixa de 3,6 m até 6 cm do chão, cabeceira de 1,2 m.
+  -- MEDIDAS PROVISÓRIAS de z (frente/fim): trocar pelas finais do 3D.
+  cj_portitor_400 = {
+    pivo = { 0, 0, 0 }, incl = 0,
+    largura = 1.275, frenteZ = 2.0, trasZ = -5.5, frenteY = 0.80, trasY = 0.80,
+    rampa = 3.6, pontaY = 0.06, parede = 1.2,
+  },
+}
+-- carro -> perfil (aceita prefixo, ex.: cj_portitor_400_v01 usa cj_portitor_400)
+local function perfilDe(id)
+  if not id then return nil end
+  if PERFIS[id] then return PERFIS[id] end
+  for k, v in pairs(PERFIS) do
+    if id:sub(1, #k) == k then return v end
+  end
+  if cfg.carroGuincho ~= '' and id == cfg.carroGuincho then return PERFIS.ga_ford_transit_carro end
+  return nil
+end
 
 -- dados trocados com a thread de física
 local shared = ac.connect({
@@ -44,6 +72,8 @@ local shared = ac.connect({
   ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
   pos = ac.StructItem.vec3(), side = ac.StructItem.vec3(), up = ac.StructItem.vec3(), look = ac.StructItem.vec3(),
   vel = ac.StructItem.vec3(), chaoY = ac.StructItem.float(),
+  largura = ac.StructItem.float(), frenteZ = ac.StructItem.float(), trasZ = ac.StructItem.float(),
+  frenteY = ac.StructItem.float(), trasY = ac.StructItem.float(), rampa = ac.StructItem.float(), parede = ac.StructItem.float(),
   raio0 = ac.StructItem.float(), raio1 = ac.StructItem.float(), raio2 = ac.StructItem.float(), raio3 = ac.StructItem.float(),
   noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
   wPassos = ac.StructItem.int32(), wErro = ac.StructItem.string(120),
@@ -58,6 +88,8 @@ local S = ac.connect({
   ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
   pos = ac.StructItem.vec3(), side = ac.StructItem.vec3(), up = ac.StructItem.vec3(), look = ac.StructItem.vec3(),
   vel = ac.StructItem.vec3(), chaoY = ac.StructItem.float(),
+  largura = ac.StructItem.float(), frenteZ = ac.StructItem.float(), trasZ = ac.StructItem.float(),
+  frenteY = ac.StructItem.float(), trasY = ac.StructItem.float(), rampa = ac.StructItem.float(), parede = ac.StructItem.float(),
   raio0 = ac.StructItem.float(), raio1 = ac.StructItem.float(), raio2 = ac.StructItem.float(), raio3 = ac.StructItem.float(),
   noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
   wPassos = ac.StructItem.int32(), wErro = ac.StructItem.string(120),
@@ -69,13 +101,13 @@ local FLAG = { 4, 8, 16, 32 }
 local function cross(a, b) return vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) end
 local function clamp(x) if x > 1 then return 1 elseif x < -1 then return -1 end return x end
 local function perfil(z)
-  if z > P.frenteZ or z < P.trasZ - P.rampa then return nil end
-  if z >= P.trasZ then
-    local s = (P.frenteY - P.trasY) / (P.frenteZ - P.trasZ)
-    return P.trasY + s * (z - P.trasZ), s, true
+  if z > S.frenteZ or z < S.trasZ - S.rampa then return nil end
+  if z >= S.trasZ then
+    local s = (S.frenteY - S.trasY) / (S.frenteZ - S.trasZ)
+    return S.trasY + s * (z - S.trasZ), s, true
   end
-  local s = (P.trasY - S.chaoY) / P.rampa
-  return S.chaoY + s * (z - (P.trasZ - P.rampa)), s, false
+  local s = (S.trasY - S.chaoY) / S.rampa
+  return S.chaoY + s * (z - (S.trasZ - S.rampa)), s, false
 end
 local function passo(dt)
   S.wPassos = (S.wPassos + 1) % 1000000000
@@ -98,7 +130,7 @@ local function passo(dt)
     local d = base - O
     local lx, ly, lz = d:dot(side), d:dot(up), d:dot(look)
     if i == 0 then S.dLx = lx; S.dLy = ly; S.dLz = lz; S.dH = perfil(lz) or -99 end
-    if math.abs(lx) <= P.largura then
+    if math.abs(lx) <= S.largura then
       local h, s, ehDeck = perfil(lz)
       if h then
         local pen = h - ly
@@ -125,9 +157,9 @@ local function passo(dt)
             if ehDeck then deck = deck + FLAG[i + 1] end
           end
         end
-      elseif lz > P.frenteZ and lz < P.frenteZ + 0.8 and ly < P.frenteY + 1.2 and ly > P.frenteY - 0.3 then
+      elseif lz > S.frenteZ and lz < S.frenteZ + 0.8 and ly < S.frenteY + S.parede and ly > S.frenteY - 0.3 then
         -- parede da cabine
-        local pen = lz - P.frenteZ
+        local pen = lz - S.frenteZ
         local vn = (physics.getPointVelocity(0, base, false) - S.vel):dot(look)
         local F = P.mola * pen + P.amortecedor * math.max(0, vn)
         if F > 0 then physics.addForce(0, base, false, look * -F, false) end
@@ -155,8 +187,7 @@ local function ligarWorker()
   end
   worker = true -- a função pode não devolver nada: nunca ligar duas vezes
   physics.startPhysicsWorker(WORKER, {
-    largura = cfg.largura, frenteZ = cfg.frenteZ, trasZ = cfg.trasZ, frenteY = cfg.frenteY, trasY = cfg.trasY,
-    rampa = cfg.rampa, mola = cfg.mola, amortecedor = cfg.amortecedor, atrito = cfg.atrito, maxPenetra = cfg.maxPenetra,
+    mola = cfg.mola, amortecedor = cfg.amortecedor, atrito = cfg.atrito, maxPenetra = cfg.maxPenetra,
   }, function(err)
     log('thread de física terminou:', tostring(err))
   end)
@@ -164,11 +195,6 @@ local function ligarWorker()
 end
 
 -- ===== base da plataforma =====
--- pivô e inclinação medidos no kn5/ksanim do guincho (nó Tow_Truck_bed; EXTRA_B baixa a plataforma em 4 s)
-local PIVO_X, PIVO_Y = 0.101, 0.8841
-local PIVO_Z_REPOUSO, PIVO_Z_BAIXADA = -1.6527, -1.6893
-local INCL_REPOUSO, INCL_BAIXADA = math.rad(-0.76), math.rad(-6.75)
-
 local guinchos, procuraHa = {}, 99
 local vencedor, meuTempo = nil, 0
 local diagHa = 0
@@ -176,23 +202,27 @@ local diagHa = 0
 local function procurarGuinchos()
   local sim = ac.getSim()
   for i = 0, sim.carsCount - 1 do
-    if ac.getCarID(i) == cfg.carroGuincho and not guinchos[i] then
-      guinchos[i] = { idx = i, fantasma = false, anim = -1 }
+    local pf = perfilDe(ac.getCarID(i))
+    if pf and not guinchos[i] then
+      guinchos[i] = { idx = i, fantasma = false, anim = -1, perfil = pf }
       log('guincho achado no carro', i, ac.getDriverName(i))
     end
   end
 end
 
-local function eixos(c, anim)
+local function eixos(c, pf, anim)
   local T = c.bodyTransform
-  local th = INCL_REPOUSO + (INCL_BAIXADA - INCL_REPOUSO) * anim
-  local pz = PIVO_Z_REPOUSO + (PIVO_Z_BAIXADA - PIVO_Z_REPOUSO) * anim
+  local p0, i0 = pf.pivo, pf.incl
+  local p1, i1 = p0, i0
+  if pf.baixada then p1, i1 = pf.baixada.pivo, pf.baixada.incl end
+  local th = math.rad(i0 + (i1 - i0) * anim)
+  local px, py, pz = p0[1] + (p1[1] - p0[1]) * anim, p0[2] + (p1[2] - p0[2]) * anim, p0[3] + (p1[3] - p0[3]) * anim
   local cs, sn = math.cos(th), math.sin(th)
-  local o = T:transformPoint(vec3(PIVO_X, PIVO_Y, pz))
+  local o = T:transformPoint(vec3(px, py, pz))
   local up = T:transformVector(vec3(0, cs, sn)):normalize()
   local look = T:transformVector(vec3(0, -sn, cs)):normalize()
   local side = T:transformVector(vec3(1, 0, 0)):normalize()
-  return o, side, up, look
+  return o, side, up, look, py
 end
 
 local eventoVitoria = ac.OnlineEvent({
@@ -217,7 +247,7 @@ local function atualizar(dt)
   procuraHa = procuraHa + dt
   if procuraHa > 5 then procuraHa = 0; procurarGuinchos() end
 
-  local euSouGuincho = ac.getCarID(0) == cfg.carroGuincho
+  local euSouGuincho = perfilDe(ac.getCarID(0)) ~= nil
   local eu = ac.getCar(0)
 
   -- casco do guincho sem colisão com carros (no PC de todos, inclusive de quem dirige)
@@ -247,7 +277,9 @@ local function atualizar(dt)
     if c and c.isConnected and c.isActive then
       local alvo = c.extraB and 1 or 0
       if g.anim < 0 then g.anim = alvo end
-      g.anim = g.anim + math.max(-dt / 4, math.min(dt / 4, alvo - g.anim))
+      if not g.perfil.baixada then alvo = 0 end
+      local vel = dt / (g.perfil.animS or 4)
+      g.anim = g.anim + math.max(-vel, math.min(vel, alvo - g.anim))
       local d = (c.position - eu.position):length()
       if d < dmin then dmin, melhor = d, g end
     end
@@ -256,12 +288,20 @@ local function atualizar(dt)
 
   ligarWorker()
   local c = ac.getCar(melhor.idx)
-  local o, side, up, look = eixos(c, melhor.anim)
-  -- altura do chão na ponta da rampa, em coordenadas da plataforma
-  local ponta = o + look * (cfg.trasZ - cfg.rampa) + up * cfg.trasY
-  local dist = physics.raycastTrack(ponta + vec3(0, 3, 0), vec3(0, -1, 0), 8)
-  local chaoY = cfg.trasY - 0.6
-  if dist >= 0 then chaoY = (ponta + vec3(0, 3 - dist - 0.02, 0) - o):dot(up) end
+  local pf = melhor.perfil
+  local o, side, up, look, pivoY = eixos(c, pf, melhor.anim)
+  local chaoY
+  if pf.pontaY then
+    chaoY = pf.pontaY - pivoY -- rampa fixa: ponta na altura do modelo
+  else
+    -- altura do chão na ponta da rampa, em coordenadas da plataforma
+    local ponta = o + look * (pf.trasZ - pf.rampa) + up * pf.trasY
+    local dist = physics.raycastTrack(ponta + vec3(0, 3, 0), vec3(0, -1, 0), 8)
+    chaoY = pf.trasY - 0.6
+    if dist >= 0 then chaoY = (ponta + vec3(0, 3 - dist - 0.02, 0) - o):dot(up) end
+  end
+  shared.largura = pf.largura; shared.frenteZ = pf.frenteZ; shared.trasZ = pf.trasZ
+  shared.frenteY = pf.frenteY; shared.trasY = pf.trasY; shared.rampa = pf.rampa; shared.parede = pf.parede or 1.2
   shared.pos = o; shared.side = side; shared.up = up; shared.look = look
   shared.vel = c.velocity
   shared.chaoY = chaoY
