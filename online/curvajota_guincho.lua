@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.4
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.5
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -57,7 +57,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.4 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.5 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -67,10 +67,12 @@ log('v3.4 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.al
 -- 'rampa' m de comprimento; 'pontaY' = altura (modelo) da ponta da rampa, ou nil para achar o chão.
 -- 'parede' = altura da parede/cabeceira na frente da plataforma.
 local PERFIS = {
-  -- GA Modding Ford Transit carro attrezzi v2.0 (de terceiro), medido no kn5/ksanim
+  -- GA Modding Ford Transit carro attrezzi v2.0 (de terceiro), medido no kn5/ksanim (espaço do modelo)
+  -- e levado ao espaço do corpo pelo GRAPHICS_OFFSET -0.03,-0.63,-0.5 do car.ini
+  -- (v3.4 e antes usavam o espaço do modelo direto: plataforma 0,63 m alta e 0,5 m para a frente)
   ga_ford_transit_carro = {
-    pivo = { 0.101, 0.8841, -1.6527 }, incl = -0.76,
-    baixada = { pivo = { 0.101, 0.8841, -1.6893 }, incl = -6.75 }, animS = 4,
+    pivo = { 0.071, 0.2541, -2.1527 }, incl = -0.76,
+    baixada = { pivo = { 0.071, 0.2541, -2.1893 }, incl = -6.75 }, animS = 4,
     largura = 0.95, frenteZ = 1.60, trasZ = -3.55, frenteY = 0.055, trasY = -0.06,
     rampa = 2.4, pontaY = nil, parede = 1.2,
   },
