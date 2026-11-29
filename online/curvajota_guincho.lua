@@ -47,15 +47,15 @@ local PERFIS = {
     rampa = 2.4, pontaY = nil, parede = 1.2,
   },
   -- Guincho próprio Curva Jota (thread "Criar guincho próprio para a corrida"): plataforma fixa e plana,
-  -- 2,55 x 7,5 m, piso a 0,80 m, rampa fixa de 3,6 m até 6 cm do chão, cabeceira de 1,2 m.
-  -- MEDIDAS PROVISÓRIAS de z (frente/fim): trocar pelas finais do 3D.
-  cj_portitor_400 = {
+  -- 2,55 x 7,5 m, piso a 0,95 m, rampa fixa de 4,20 m (12°) até 6 cm do chão, cabeceira de 1,2 m.
+  -- MEDIDAS PROVISÓRIAS de z (frente/fim) e do y do chão: trocar pelas medidas do kn5 montado.
+  cj_portitor_ = {
     pivo = { 0, 0, 0 }, incl = 0,
-    largura = 1.275, frenteZ = 2.0, trasZ = -5.5, frenteY = 0.80, trasY = 0.80,
-    rampa = 3.6, pontaY = 0.06, parede = 1.2,
+    largura = 1.275, frenteZ = 2.0, trasZ = -5.5, frenteY = 0.95, trasY = 0.95,
+    rampa = 4.10, pontaY = 0.06, parede = 1.2, -- rampa = comprimento na horizontal (4,20 m na inclinação)
   },
 }
--- carro -> perfil (aceita prefixo, ex.: cj_portitor_400_v01 usa cj_portitor_400)
+-- carro -> perfil (aceita prefixo, ex.: cj_portitor_450_v01 usa cj_portitor_)
 local function perfilDe(id)
   if not id then return nil end
   if PERFIS[id] then return PERFIS[id] end
