@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.15
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.16
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -49,9 +49,10 @@ local cfg = ac.configValues({
   pistaNoMotorista = 0,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
   pistaElevar = 0,        -- m, DEBUG: sobe piso, bordas e rampa juntos (testa se o casco do guincho bate na pista)
+  furosDasRodas = 1,      -- 1 = furos na posição real das rodas do guincho (lida a cada quadro); 0 = do perfil
   furos = 1,              -- 1 = furos no piso em cima das rodas do próprio guincho (perfil com 'furos')
-  furoLargura = 0.16,     -- m (lateral)
-  furoComprimento = 0.40, -- m (frente/trás; folga para o guincho andar dentro do quadro)
+  furoLargura = 0.46,     -- m (lateral)
+  furoComprimento = 1.00, -- m (frente/trás; folga para o guincho andar dentro do quadro)
   raioPista = 20,         -- m: só monta a pista quando um carro está até essa distância do guincho
   refazerCada = 1,        -- refaz a pista a cada N quadros (2 = metade dos avisos Embree, um pouco menos precisa)
   bordaAltura = 0.10,     -- m: borda baixa inclinada nas laterais do piso (0 = sem borda)
@@ -69,7 +70,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.15 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.16 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -336,21 +337,42 @@ local function montarMalha(g, c, adiantar)
   local function quad(a, b, c, d)
     for _, t in ipairs({ a, b, c, c, b, d, a, c, b, c, d, b }) do idx[#idx + 1] = t end
   end
-  if pf.furos and #pf.furos > 0 and cfg.furos == 1 then
+  -- furos: centros {x, z} no espaço da plataforma. Com furosDasRodas = 1, saem da posição REAL das rodas do
+  -- guincho neste PC (c.wheels[i].position); senão, do perfil (espelhado em x)
+  local H = {}
+  if cfg.furos == 1 then
+    if cfg.furosDasRodas == 1 and c.wheels then
+      local info = {}
+      for i = 0, 3 do
+        local w = c.wheels[i]
+        if w and w.position then
+          local d = w.position - o
+          local x, z = d:dot(side), d:dot(look)
+          if z > zT - 0.5 and z < zF + 0.5 and math.abs(x) < L + 0.5 then H[#H + 1] = { x = x, z = z } end
+          info[#info + 1] = string.format('%d:x=%.2f y=%.2f z=%.2f', i, x, d:dot(up), z)
+        end
+      end
+      if not g.logouRodas then
+        g.logouRodas = true
+        log('rodas do guincho', g.idx, 'no espaço da plataforma:', table.concat(info, ' '))
+      end
+    elseif pf.furos then
+      for _, f in ipairs(pf.furos) do H[#H + 1] = { x = f.x, z = f.z }; H[#H + 1] = { x = -f.x, z = f.z } end
+    end
+  end
+  if #H > 0 then
     -- piso em grade com furos em cima do ponto de raycast das rodas do próprio guincho: no PC de quem sobe o
     -- guincho remoto também é simulado e a roda dele "pisava" no piso, o guincho afundava/pulava e jogava o carro
     local xs, zs = { -Li, Li }, { zT, zF }
     local hw, hl = cfg.furoLargura * 0.5, cfg.furoComprimento * 0.5
-    for _, f in ipairs(pf.furos) do
-      for _, sx in ipairs({ -1, 1 }) do
-        xs[#xs + 1] = sx * f.x - hw; xs[#xs + 1] = sx * f.x + hw
-      end
-      zs[#zs + 1] = f.z - hl; zs[#zs + 1] = f.z + hl
+    for _, f in ipairs(H) do
+      xs[#xs + 1] = math.max(-Li, math.min(Li, f.x - hw)); xs[#xs + 1] = math.max(-Li, math.min(Li, f.x + hw))
+      zs[#zs + 1] = math.max(zT, math.min(zF, f.z - hl)); zs[#zs + 1] = math.max(zT, math.min(zF, f.z + hl))
     end
     table.sort(xs); table.sort(zs)
     local function dentroFuro(x, z)
-      for _, f in ipairs(pf.furos) do
-        if math.abs(math.abs(x) - f.x) < hw and math.abs(z - f.z) < hl then return true end
+      for _, f in ipairs(H) do
+        if math.abs(x - f.x) < hw and math.abs(z - f.z) < hl then return true end
       end
       return false
     end
