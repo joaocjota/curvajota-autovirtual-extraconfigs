@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.16
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.17
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -49,6 +49,8 @@ local cfg = ac.configValues({
   pistaNoMotorista = 0,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
   pistaElevar = 0,        -- m, DEBUG: sobe piso, bordas e rampa juntos (testa se o casco do guincho bate na pista)
+  faixaRodas = 0,         -- 1 = TESTE: sem piso (nem borda) na largura toda em z = roda do guincho ± faixaRodasMeia
+  faixaRodasMeia = 0.6,   -- m
   furosDasRodas = 1,      -- 1 = furos na posição real das rodas do guincho (lida a cada quadro); 0 = do perfil
   furos = 1,              -- 1 = furos no piso em cima das rodas do próprio guincho (perfil com 'furos')
   furoLargura = 0.46,     -- m (lateral)
@@ -70,7 +72,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.16 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.17 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -365,6 +367,11 @@ local function montarMalha(g, c, adiantar)
     -- guincho remoto também é simulado e a roda dele "pisava" no piso, o guincho afundava/pulava e jogava o carro
     local xs, zs = { -Li, Li }, { zT, zF }
     local hw, hl = cfg.furoLargura * 0.5, cfg.furoComprimento * 0.5
+    if cfg.faixaRodas == 1 then
+      -- faixa inteira: sem piso na largura toda em z = roda ± faixaRodasMeia
+      hw, hl = 2 * L + 1, cfg.faixaRodasMeia
+      for _, f in ipairs(H) do f.x = 0 end
+    end
     for _, f in ipairs(H) do
       xs[#xs + 1] = math.max(-Li, math.min(Li, f.x - hw)); xs[#xs + 1] = math.max(-Li, math.min(Li, f.x + hw))
       zs[#zs + 1] = math.max(zT, math.min(zF, f.z - hl)); zs[#zs + 1] = math.max(zT, math.min(zF, f.z + hl))
@@ -391,8 +398,32 @@ local function montarMalha(g, c, adiantar)
   else
     quad(1, 2, 5, 6)              -- piso
   end
-  quad(0, 1, 4, 5)              -- borda esquerda (sobe para fora: empurra a roda de volta para o meio)
-  quad(2, 3, 6, 7)              -- borda direita
+  if cfg.faixaRodas == 1 and #H > 0 then
+    -- bordas em pedaços, pulando as faixas das rodas
+    local cortes = { zT, zF }
+    for _, f in ipairs(H) do
+      cortes[#cortes + 1] = math.max(zT, math.min(zF, f.z - cfg.faixaRodasMeia))
+      cortes[#cortes + 1] = math.max(zT, math.min(zF, f.z + cfg.faixaRodasMeia))
+    end
+    table.sort(cortes)
+    local function yDe(z) return yT + (yF - yT) * (z - zT) / (zF - zT) end
+    for j = 1, #cortes - 1 do
+      local z0, z1 = cortes[j], cortes[j + 1]
+      local zm, livre = (z0 + z1) * 0.5, true
+      for _, f in ipairs(H) do if math.abs(zm - f.z) < cfg.faixaRodasMeia then livre = false end end
+      if livre and z1 - z0 > 1e-4 then
+        for _, lado in ipairs({ -1, 1 }) do
+          local n = #v
+          v[n + 1] = P(lado * L, yDe(z1) + h, z1); v[n + 2] = P(lado * Li, yDe(z1), z1)
+          v[n + 3] = P(lado * L, yDe(z0) + h, z0); v[n + 4] = P(lado * Li, yDe(z0), z0)
+          quad(n, n + 1, n + 2, n + 3)
+        end
+      end
+    end
+  else
+    quad(0, 1, 4, 5)              -- borda esquerda (sobe para fora: empurra a roda de volta para o meio)
+    quad(2, 3, 6, 7)              -- borda direita
+  end
   quad(8, 9, 10, 11)            -- rampa
   g.base = { o = o, side = side, up = up, look = look }
   return v, idx
