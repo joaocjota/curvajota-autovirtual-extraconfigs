@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.14
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.15
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -48,6 +48,7 @@ local cfg = ac.configValues({
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 0,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
+  pistaElevar = 0,        -- m, DEBUG: sobe piso, bordas e rampa juntos (testa se o casco do guincho bate na pista)
   furos = 1,              -- 1 = furos no piso em cima das rodas do próprio guincho (perfil com 'furos')
   furoLargura = 0.16,     -- m (lateral)
   furoComprimento = 0.40, -- m (frente/trás; folga para o guincho andar dentro do quadro)
@@ -68,7 +69,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.14 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.15 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -314,6 +315,7 @@ local function montarMalha(g, c, adiantar)
   local pf = g.perfil
   local o, side, up, look, pivoY = eixos(c, pf, g.anim)
   if adiantar and adiantar ~= 0 then o = o + c.velocity * adiantar end
+  if cfg.pistaElevar ~= 0 then o = o + up * cfg.pistaElevar end -- DEBUG: pista inteira mais alta
   local chaoY = chaoDaRampa(pf, o, side, up, look, pivoY)
   local L = pf.largura
   local h, bw = cfg.bordaAltura, math.min(cfg.bordaLargura, L * 0.4)
