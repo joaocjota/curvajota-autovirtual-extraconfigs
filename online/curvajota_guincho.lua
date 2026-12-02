@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.17
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.18
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -55,6 +55,8 @@ local cfg = ac.configValues({
   furos = 1,              -- 1 = furos no piso em cima das rodas do próprio guincho (perfil com 'furos')
   furoLargura = 0.46,     -- m (lateral)
   furoComprimento = 1.00, -- m (frente/trás; folga para o guincho andar dentro do quadro)
+  poseDoMotorista = 1,    -- 1 = plataforma montada pela pose que o PC do motorista manda pela rede (não pela física local)
+  poseHz = 20,            -- vezes por segundo que o motorista manda a pose
   raioPista = 20,         -- m: só monta a pista quando um carro está até essa distância do guincho
   refazerCada = 1,        -- refaz a pista a cada N quadros (2 = metade dos avisos Embree, um pouco menos precisa)
   bordaAltura = 0.10,     -- m: borda baixa inclinada nas laterais do piso (0 = sem borda)
@@ -72,7 +74,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.17 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.18 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -135,7 +137,9 @@ local shared = ac.connect({
 
 -- ===== thread de física (333 Hz, só o meu carro, índice 0) =====
 local WORKER = [[
-local P = __input
+-- na thread de física os dados de entrada ficam em worker.input (__input é de versões antigas)
+local P = (worker and worker.input) or __input or {}
+P.mola = P.mola or 120000; P.amortecedor = P.amortecedor or 6000; P.atrito = P.atrito or 1; P.maxPenetra = P.maxPenetra or 0.3
 local S = ac.connect({
   ac.StructItem.key('cjGuinchoV3'),
   ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
@@ -223,7 +227,9 @@ local function passo(dt)
   S.forcaMax = fmax
 end
 local erroVisto = false
+local avisouVivo = false
 function script.update(dt)
+  if not avisouVivo then avisouVivo = true; pcall(ac.log, '[CJ_GUINCHO] thread de física rodando') end
   local ok, err = pcall(passo, dt)
   if not ok and not erroVisto then erroVisto = true; S.wErro = tostring(err):sub(1, 119) end
 end
@@ -263,8 +269,47 @@ local function procurarGuinchos()
   end
 end
 
-local function eixos(c, pf, anim)
+-- pose do guincho mandada pelo PC de QUEM DIRIGE (a física local do guincho remoto nos outros PCs treme e afunda;
+-- montando a plataforma pela pose do motorista, ela não segue essa tremida)
+local poses = {}
+local eventoPose = ac.OnlineEvent({
+  ac.StructItem.key('cjGuinchoPose1'),
+  pos = ac.StructItem.vec3(), side = ac.StructItem.vec3(), up = ac.StructItem.vec3(), look = ac.StructItem.vec3(),
+  vel = ac.StructItem.vec3(),
+}, function(sender, msg)
+  if not sender or sender.index == 0 then return end
+  poses[sender.index] = { pos = msg.pos:clone(), side = msg.side:clone(), up = msg.up:clone(), look = msg.look:clone(),
+    vel = msg.vel:clone(), t = os.clock() }
+end)
+local poseHa, avisouPose = 0, {}
+local function mandarPose(dt)
+  poseHa = poseHa + dt
+  if poseHa < 1 / cfg.poseHz then return end
+  poseHa = 0
+  local c = ac.getCar(0)
   local T = c.bodyTransform
+  eventoPose({ pos = T.position, side = T.side, up = T.up, look = T.look, vel = c.velocity })
+end
+local function transformDe(c)
+  if cfg.poseDoMotorista == 1 and c.index and poses[c.index] then
+    local P = poses[c.index]
+    local idade = os.clock() - P.t
+    if idade < 0.6 then
+      if not avisouPose[c.index] then avisouPose[c.index] = true; log('usando pose do motorista para o guincho', c.index) end
+      local pos = P.pos + P.vel * idade
+      local side, up, look = P.side, P.up, P.look
+      return {
+        position = pos, side = side, up = up, look = look,
+        transformPoint = function(_, v) return pos + side * v.x + up * v.y + look * v.z end,
+        transformVector = function(_, v) return side * v.x + up * v.y + look * v.z end,
+      }
+    end
+  end
+  return c.bodyTransform
+end
+
+local function eixos(c, pf, anim)
+  local T = transformDe(c)
   local p0, i0 = pf.pivo, pf.incl
   local p1, i1 = p0, i0
   if pf.baixada then p1, i1 = pf.baixada.pivo, pf.baixada.incl end
@@ -556,7 +601,7 @@ local function refazerMovel(g, c, dt)
     end
   end
   -- guincho parado (mesma pose e mesma animação): não refaz
-  local T = c.bodyTransform
+  local T = transformDe(c)
   if g.superficie and g.ultPos and (T.position - g.ultPos):length() < 0.005 and (T.look - g.ultLook):length() < 0.0005
     and g.anim == g.ultAnim then return end
   local ok, err = pcall(function()
@@ -765,6 +810,7 @@ local function atualizar(dt)
   if procuraHa > 5 then procuraHa = 0; procurarGuinchos() end
   local euSouGuincho = perfilDe(ac.getCarID(0)) ~= nil
   local eu = ac.getCar(0)
+  if euSouGuincho and cfg.poseDoMotorista == 1 then mandarPose(dt) end
   animar(dt)
   if modoAtual == 3 then
     atualizarMovel(dt, eu)
