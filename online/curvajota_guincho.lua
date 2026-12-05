@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.18
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.19
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -45,6 +45,7 @@ local cfg = ac.configValues({
   amortecedor = 6000,     -- N·s/m por roda
   atrito = 1.0,           -- coeficiente de atrito
   maxPenetra = 0.30,      -- m: abaixo disso a roda não é "pega" pela plataforma
+  forcaNaRoda = 1,        -- v3.19: 1 = força aplicada na própria roda (suspensão trabalha); 0 = no casco, no ponto da roda
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 0,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
                           --     aparecem no chão para ele, porque o carro remoto também usa as rodas na pista local)
@@ -74,7 +75,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.18 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.19 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -133,6 +134,8 @@ local shared = ac.connect({
   noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
   wPassos = ac.StructItem.int32(), wErro = ac.StructItem.string(120),
   dLx = ac.StructItem.float(), dLy = ac.StructItem.float(), dLz = ac.StructItem.float(), dH = ac.StructItem.float(),
+  w0 = ac.StructItem.float(), w1 = ac.StructItem.float(), w2 = ac.StructItem.float(), w3 = ac.StructItem.float(),
+  wInfo = ac.StructItem.string(120),
 }, false, ac.SharedNamespace.Shared)
 
 -- ===== thread de física (333 Hz, só o meu carro, índice 0) =====
@@ -140,6 +143,7 @@ local WORKER = [[
 -- na thread de física os dados de entrada ficam em worker.input (__input é de versões antigas)
 local P = (worker and worker.input) or __input or {}
 P.mola = P.mola or 120000; P.amortecedor = P.amortecedor or 6000; P.atrito = P.atrito or 1; P.maxPenetra = P.maxPenetra or 0.3
+if P.forcaNaRoda == nil then P.forcaNaRoda = 1 end
 local S = ac.connect({
   ac.StructItem.key('cjGuinchoV3'),
   ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
@@ -151,12 +155,36 @@ local S = ac.connect({
   noDeck = ac.StructItem.int32(), forcaMax = ac.StructItem.float(),
   wPassos = ac.StructItem.int32(), wErro = ac.StructItem.string(120),
   dLx = ac.StructItem.float(), dLy = ac.StructItem.float(), dLz = ac.StructItem.float(), dH = ac.StructItem.float(),
+  w0 = ac.StructItem.float(), w1 = ac.StructItem.float(), w2 = ac.StructItem.float(), w3 = ac.StructItem.float(),
+  wInfo = ac.StructItem.string(120),
 }, false, ac.SharedNamespace.Shared)
 local ultimoSeq, idade = -1, 0
 local sinal = 1 -- sinal da rotação da roda andando para frente (calibrado fora da plataforma)
 local FLAG = { 4, 8, 16, 32 }
 local function cross(a, b) return vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) end
 local function clamp(x) if x > 1 then return 1 elseif x < -1 then return -1 end return x end
+-- v3.19: rotação da roda pela função da thread de física se existir; senão a que o script principal manda
+local temW = type(physics.getWheelAngularSpeed) == 'function'
+local function rotRoda(i)
+  if temW then
+    local ok, v = pcall(physics.getWheelAngularSpeed, 0, i)
+    if ok and type(v) == 'number' then return v end
+    temW = false
+  end
+  return i == 0 and S.w0 or i == 1 and S.w1 or i == 2 and S.w2 or S.w3
+end
+-- v3.19: força na própria roda (a suspensão trabalha); se a chamada com roda falhar, volta para o casco
+local naRoda = P.forcaNaRoda == 1
+local function empurrar(pos, F, i)
+  if naRoda then
+    local ok = pcall(physics.addForce, 0, pos, false, F, false, i)
+    if ok then return end
+    naRoda = false
+  end
+  physics.addForce(0, pos, false, F, false)
+end
+S.wInfo = 'getWheelAngularSpeed=' .. tostring(temW) .. ' getBodyTransform=' .. type(physics.getBodyTransform)
+  .. ' getPointVelocity=' .. type(physics.getPointVelocity) .. ' addWheelTorque=' .. type(physics.addWheelTorque)
 local function perfil(z)
   if z > S.frenteZ or z < S.trasZ - S.rampa then return nil end
   if z >= S.trasZ then
@@ -176,7 +204,7 @@ local function passo(dt)
   local frente = physics.getBodyTransform(0, -1).look
   if S.forcaMax == 0 then
     local vf = physics.getPointVelocity(0, physics.getBodyTransform(0, 2).position, false):dot(frente)
-    local w = physics.getWheelAngularSpeed(0, 2)
+    local w = rotRoda(2)
     if math.abs(vf) > 3 and math.abs(w) > 1 then sinal = (w * vf > 0) and 1 or -1 end
   end
   local deck, fmax = 0, 0
@@ -204,12 +232,12 @@ local function passo(dt)
               if f:dot(frente) < 0 then f = f * -1 end
               local l = cross(n, f)
               local mu = P.atrito * Fn
-              local Fl = clamp((sinal * physics.getWheelAngularSpeed(0, i) * R - vr:dot(f)) / 1.0) * mu
+              local Fl = clamp((sinal * rotRoda(i) * R - vr:dot(f)) / 1.0) * mu
               local Ft = -clamp(vr:dot(l) / 0.5) * mu
-              physics.addForce(0, base, false, n * Fn + f * Fl + l * Ft, false)
+              empurrar(base, n * Fn + f * Fl + l * Ft, i)
               physics.addWheelTorque(0, FLAG[i + 1], -sinal * Fl * R)
             else
-              physics.addForce(0, base, false, n * Fn, false)
+              empurrar(base, n * Fn, i)
             end
             if ehDeck then deck = deck + FLAG[i + 1] end
           end
@@ -247,6 +275,7 @@ local function ligarWorker()
   worker = true -- a função pode não devolver nada: nunca ligar duas vezes
   physics.startPhysicsWorker(WORKER, {
     mola = cfg.mola, amortecedor = cfg.amortecedor, atrito = cfg.atrito, maxPenetra = cfg.maxPenetra,
+    forcaNaRoda = cfg.forcaNaRoda,
   }, function(err)
     log('thread de física terminou:', tostring(err))
   end)
@@ -257,6 +286,7 @@ end
 local guinchos, procuraHa = {}, 99
 local vencedor, meuTempo = nil, 0
 local diagHa = 0
+local infoLogada = false
 
 local function procurarGuinchos()
   local sim = ac.getSim()
@@ -776,6 +806,8 @@ local function atualizarAndando(dt, eu, euSouGuincho)
   shared.chaoY = chaoDaRampa(pf, o, side, up, look, pivoY)
   shared.raio0 = eu.wheels[0].tyreRadius; shared.raio1 = eu.wheels[1].tyreRadius
   shared.raio2 = eu.wheels[2].tyreRadius; shared.raio3 = eu.wheels[3].tyreRadius
+  shared.w0 = eu.wheels[0].angularSpeed; shared.w1 = eu.wheels[1].angularSpeed
+  shared.w2 = eu.wheels[2].angularSpeed; shared.w3 = eu.wheels[3].angularSpeed
   shared.seq = (shared.seq + 1) % 1000000
   shared.ativo = 1
   estado('plataforma virtual ativa no guincho ' .. melhor.idx)
@@ -790,6 +822,7 @@ local function atualizarAndando(dt, eu, euSouGuincho)
     log(string.format('diag: dist=%.1f m passos=%d roda0 local x=%.2f y=%.2f z=%.2f piso=%.2f deck=%d forca=%.0f erro=%s',
       dmin, shared.wPassos, shared.dLx, shared.dLy, shared.dLz, shared.dH, shared.noDeck, shared.forcaMax,
       tostring(shared.wErro)))
+    if not infoLogada and shared.wInfo ~= '' then infoLogada = true; log('thread de física: ' .. shared.wInfo) end
   end
 
   if vencedor and cfg.umVencedor == 1 then return end
