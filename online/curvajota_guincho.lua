@@ -1,4 +1,4 @@
--- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.19
+-- Curva Jota: corrida de subir no guincho (script online do servidor, CSP). v3.20
 --
 -- MODO 3 (padrão, SEMPRE PRONTO): a rampa e a plataforma viram um pedaço de pista (physics.addTrackSurface)
 -- refeito a cada quadro na posição do guincho, andando ou parado. O casco do guincho nunca colide com os
@@ -45,6 +45,10 @@ local cfg = ac.configValues({
   amortecedor = 6000,     -- N·s/m por roda
   atrito = 1.0,           -- coeficiente de atrito
   maxPenetra = 0.30,      -- m: abaixo disso a roda não é "pega" pela plataforma
+  paredeRecuo = 0.5,      -- v3.20: m antes da frente do piso onde as rodas param (a frente do carro fica antes da cabine)
+  pisoAlem = 0.8,         -- v3.20: m de piso virtual depois da frente (embaixo da parede)
+  paredeMola = 250000,    -- v3.20: N/m por roda da parede da cabine
+  paredeMax = 60000,      -- v3.20: N, força máxima da parede por roda (evita tranco)
   forcaNaRoda = 1,        -- v3.19: 1 = força aplicada na própria roda (suspensão trabalha); 0 = no casco, no ponto da roda
   -- modo 3 (sempre pronto)
   pistaNoMotorista = 0,   -- 1 = o PC de quem dirige o guincho também monta a pista (senão os carros dos outros
@@ -75,7 +79,7 @@ local cfg = ac.configValues({
 })
 
 local function log(...) ac.log('[CJ_GUINCHO]', ...) end
-log('v3.19 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
+log('v3.20 carregado, modo =', cfg.modo, 'physics.allowed =', tostring(physics.allowed()))
 
 -- ===== perfis por carro-guincho =====
 -- Medidas no espaço do modelo do carro (x lateral, y altura, z para frente). A plataforma tem um pivô
@@ -144,6 +148,7 @@ local WORKER = [[
 local P = (worker and worker.input) or __input or {}
 P.mola = P.mola or 120000; P.amortecedor = P.amortecedor or 6000; P.atrito = P.atrito or 1; P.maxPenetra = P.maxPenetra or 0.3
 if P.forcaNaRoda == nil then P.forcaNaRoda = 1 end
+P.paredeRecuo = P.paredeRecuo or 0.5; P.pisoAlem = P.pisoAlem or 0.8; P.paredeMola = P.paredeMola or 250000; P.paredeMax = P.paredeMax or 60000
 local S = ac.connect({
   ac.StructItem.key('cjGuinchoV3'),
   ativo = ac.StructItem.int32(), seq = ac.StructItem.int32(),
@@ -186,7 +191,9 @@ end
 S.wInfo = 'getWheelAngularSpeed=' .. tostring(temW) .. ' getBodyTransform=' .. type(physics.getBodyTransform)
   .. ' getPointVelocity=' .. type(physics.getPointVelocity) .. ' addWheelTorque=' .. type(physics.addWheelTorque)
 local function perfil(z)
-  if z > S.frenteZ or z < S.trasZ - S.rampa then return nil end
+  -- v3.20: o piso continua P.pisoAlem m depois da frente (embaixo da parede), para a roda nunca cair na cabine
+  if z > S.frenteZ + P.pisoAlem or z < S.trasZ - S.rampa then return nil end
+  if z > S.frenteZ then return S.frenteY, 0, true end
   if z >= S.trasZ then
     local s = (S.frenteY - S.trasY) / (S.frenteZ - S.trasZ)
     return S.trasY + s * (z - S.trasZ), s, true
@@ -242,11 +249,13 @@ local function passo(dt)
             if ehDeck then deck = deck + FLAG[i + 1] end
           end
         end
-      elseif lz > S.frenteZ and lz < S.frenteZ + 0.8 and ly < S.frenteY + S.parede and ly > S.frenteY - 0.3 then
-        -- parede da cabine
-        local pen = lz - S.frenteZ
+      end
+      -- v3.20: parede da cabine independente do piso, recuada P.paredeRecuo m (o para-choque fica antes da cabine)
+      local zp = S.frenteZ - P.paredeRecuo
+      if lz > zp and lz < S.frenteZ + P.pisoAlem and ly < S.frenteY + S.parede and ly > S.frenteY - 0.4 then
+        local pen = lz - zp
         local vn = (physics.getPointVelocity(0, base, false) - S.vel):dot(look)
-        local F = P.mola * pen + P.amortecedor * math.max(0, vn)
+        local F = math.min(P.paredeMax, P.paredeMola * pen + P.amortecedor * math.max(0, vn))
         if F > 0 then physics.addForce(0, base, false, look * -F, false) end
       end
     end
@@ -275,7 +284,7 @@ local function ligarWorker()
   worker = true -- a função pode não devolver nada: nunca ligar duas vezes
   physics.startPhysicsWorker(WORKER, {
     mola = cfg.mola, amortecedor = cfg.amortecedor, atrito = cfg.atrito, maxPenetra = cfg.maxPenetra,
-    forcaNaRoda = cfg.forcaNaRoda,
+    forcaNaRoda = cfg.forcaNaRoda, paredeRecuo = cfg.paredeRecuo, pisoAlem = cfg.pisoAlem, paredeMola = cfg.paredeMola, paredeMax = cfg.paredeMax,
   }, function(err)
     log('thread de física terminou:', tostring(err))
   end)
